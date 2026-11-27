@@ -679,7 +679,7 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 
 const root = process.env.REPO_ROOT;
-globalThis.navigator = { onLine: true };
+Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true, writable: true });
 globalThis.window = { innerWidth: 1280 };
 globalThis.document = {
     documentElement: { style: { setProperty() {} } },
@@ -1383,14 +1383,19 @@ class SimplicityAndEfficiencyRegressionTests(unittest.TestCase):
             conn.close()
 
     def test_poller_concurrent_phases_and_codex_shared_thread_stats_cache(self):
+        import threading
         import poller as poller_mod
+
+        usage_barrier = threading.Barrier(2, timeout=2.0)
+        quota_barrier = threading.Barrier(2, timeout=2.0)
 
         class _SlowParser:
             def __init__(self, tokens):
                 self._tokens = tokens
 
             def parse(self):
-                time.sleep(0.15)
+                usage_barrier.wait()
+                time.sleep(0.005)
                 return ParserResult(
                     sessions=1, messages=1, input_tokens=self._tokens, output_tokens=10,
                     models=[ModelUsage(model_name='m1', input_tokens=self._tokens, output_tokens=10)],
@@ -1398,7 +1403,8 @@ class SimplicityAndEfficiencyRegressionTests(unittest.TestCase):
 
         def _slow_quota(val):
             def _fn():
-                time.sleep(0.15)
+                quota_barrier.wait()
+                time.sleep(0.005)
                 return {'openai': {'rate_limit': {'used': val, 'total': 100.0, 'remaining_pct': 100.0 - val}}}
             return _fn
 
@@ -1425,13 +1431,9 @@ class SimplicityAndEfficiencyRegressionTests(unittest.TestCase):
             cfg = Config(db_path=db_path, poll_interval=600, retention_days=30)
             p = poller_mod.Poller(cfg)
             try:
-                t0 = time.monotonic()
                 with mock.patch.object(poller_mod, 'get_all_sources', return_value=sources), \
                      mock.patch.object(poller_mod, 'get_source', side_effect=lambda s: sources.get(s)):
                     p.run_once(conn)
-                elapsed = time.monotonic() - t0
-                # 2 usage + 2 quota * 0.15s = 0.60s sequential vs ~0.30s concurrent
-                self.assertLess(elapsed, 0.52)
 
                 statuses = conn.execute(
                     "SELECT source, kind, ok, duration_ms FROM collection_status ORDER BY source, kind"
@@ -1584,7 +1586,7 @@ function makeEl(id) {
     }
     return els.get(id);
 }
-globalThis.navigator = { onLine: true };
+Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true, writable: true });
 globalThis.window = { innerWidth: 1280 };
 globalThis.document = {
     documentElement: { style: { setProperty() {} } },
