@@ -18,6 +18,15 @@
 # Find the right value with: which codex
 #USAGE_CODEX_BIN=/home/YOUR_USER/.local/bin/codex
 
+# Path to the OpenCode CLI, used for `opencode stats` usage and cost reads.
+# Official installs live in ~/.opencode/bin/opencode or ~/.local/bin/opencode,
+# neither of which is on systemd's default PATH. Find with: which opencode
+#USAGE_OPENCODE_BIN=/home/YOUR_USER/.opencode/bin/opencode
+
+# Opt-in legacy Codex logs_*.sqlite scan fallback when App Server is absent.
+# Leave 0 unless debugging an older Codex build without `app-server --stdio`.
+#USAGE_CODEX_LEGACY_LOGS=0
+
 # Seconds between poll cycles.
 #USAGE_POLL_INTERVAL=600
 

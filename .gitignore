@@ -18,6 +18,8 @@ venv/
 
 # Log files
 *.log
+verify_output.txt
+backend/.ci_mocks/
 
 # Runtime pid/log dir
 run/

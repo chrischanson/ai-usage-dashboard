@@ -1,17 +1,20 @@
 const FALLBACK_COLORS = [
-    'oklch(0.70 0.16 300)', // violet
-    'oklch(0.72 0.12 250)', // blue
-    'oklch(0.75 0.13 165)', // emerald
-    'oklch(0.72 0.10 60)',  // copper
-    'oklch(0.68 0.14 30)',  // amber
-    'oklch(0.65 0.15 340)', // rose
+    'oklch(0.56 0.245 296)', // electric violet
+    'oklch(0.56 0.215 252)', // sky cobalt
+    'oklch(0.56 0.178 156)', // vivid emerald
+    'oklch(0.58 0.205 36)',  // vibrant coral
+    'oklch(0.58 0.21  340)', // electric rose
+    'oklch(0.58 0.16  205)', // bright cyan
 ];
+
+const BUILTIN_THEMED_SOURCES = new Set(['agy', 'claude', 'codex', 'opencode']);
 
 // Source ids end up in CSS custom property names, generated CSS class
 // selectors, and DOM attributes/classes. The backend already enforces this
 // slug shape at load time (backend/provider_loader.py); this is a
 // belt-and-braces client-side guard against a stale/cached API response.
 const VALID_ID_RE = /^[a-z0-9_-]+$/;
+const SAFE_COLOR_RE = /^[#a-zA-Z0-9(),.%\s/_-]+$/;
 
 let sources = [];
 
@@ -31,38 +34,45 @@ async function loadSources() {
 
         let colorIdx = 0;
         sources = validData.map(src => {
-            const color = src.color || FALLBACK_COLORS[colorIdx++ % FALLBACK_COLORS.length];
-            document.documentElement.style.setProperty(`--src-${src.name}`, color);
+            const rawColor = typeof src.color === 'string' && SAFE_COLOR_RE.test(src.color.trim())
+                ? src.color.trim()
+                : null;
+            const color = rawColor || FALLBACK_COLORS[colorIdx++ % FALLBACK_COLORS.length];
+            document.documentElement.style.setProperty(`--src-raw-${src.name}`, color);
             return {
                 ...src,
                 color
             };
         });
 
-        // These per-source selectors (.tab.active[data-source], .badge-X,
-        // .source-X) can't be expressed via classList/dataset -- CSS rules
-        // have to exist as text somewhere, and index.css only hardcodes them
-        // for the sources known at the time it was written. Generating them
-        // here is what lets a newly-added provider YAML render correctly
-        // (tab accent, badge style, source-colored text) without also
-        // editing the static stylesheet. Ids are slug-validated above, so
-        // interpolating them into this generated CSS text is safe; the
-        // rules' bodies otherwise contain only static values.
-        const style = document.createElement('style');
-        style.textContent = sources.map(src => `
-            .tab.active[data-source="${src.name}"] { color: var(--src-${src.name}); }
+        // Built-in sources have polarity-tuned Light & Midnight Dark tokens in
+        // index.css; custom YAML providers derive Light and brightened Dark
+        // tokens automatically from --src-raw-<name>.
+        const customTokenCss = sources
+            .filter(src => !BUILTIN_THEMED_SOURCES.has(src.name))
+            .map(src => `
+                :root { --src-${src.name}: var(--src-raw-${src.name}); }
+                [data-theme="dark"] { --src-${src.name}: color-mix(in oklch, var(--src-raw-${src.name}) 80%, white); }
+            `).join('\n');
+
+        const componentCss = sources.map(src => `
+            .tab[data-source="${src.name}"] { --tab-accent: var(--src-${src.name}); }
+            .tab.active[data-source="${src.name}"] { color: var(--ink); --tab-accent: var(--src-${src.name}); }
             .badge-${src.name} {
-                background: var(--surface-2);
-                color: var(--ink-dim);
-                border: none;
-                font-family: 'IBM Plex Mono', monospace;
-                font-weight: 600;
-                font-size: 0.55rem;
-                padding: 0.2rem 0.4rem;
-                letter-spacing: 0.08em;
+                --badge-accent: var(--src-${src.name});
+                background: color-mix(in oklch, var(--src-${src.name}) 14%, var(--surface));
+                color: color-mix(in oklch, var(--src-${src.name}) 76%, var(--ink));
+                border: 1px solid color-mix(in oklch, var(--src-${src.name}) 32%, transparent);
+            }
+            .quota-group[data-source="${src.name}"] {
+                --card-accent: var(--src-${src.name});
             }
             .source-${src.name} { color: var(--src-${src.name}); }
         `).join('\n');
+
+        const style = document.createElement('style');
+        style.textContent = (customTokenCss ? `@layer tokens {\n${customTokenCss}\n}\n` : '')
+            + `@layer components {\n${componentCss}\n}`;
         document.head.appendChild(style);
     } catch (e) {
         console.error('Error loading sources:', e);

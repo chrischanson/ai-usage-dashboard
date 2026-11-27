@@ -1,7 +1,7 @@
 # Human-readable name shown in dashboard tabs
 display_name: "Codex"
 # Chart color in oklch() format
-color: "oklch(0.666 0.122 153)"
+color: "oklch(0.56 0.178 156)"
 
 # Defines how to fetch and parse usage data
 usage:

@@ -31,8 +31,6 @@ class _SourceEntry:
 def _make_opencode_parser():
     from parsers.opencode import OpenCodeParser
     from config import load_config
-    # Route the process-wide subprocess_timeout config through instead of
-    # relying on OpenCodeParser's own hardcoded default.
     cfg = load_config()
     return OpenCodeParser(timeout=cfg.subprocess_timeout, opencode_bin=cfg.opencode_bin)
 
@@ -54,7 +52,9 @@ def _make_claude_parser():
 
 def _opencode_quota():
     from opencode_quota import fetch_opencode_cost
-    return fetch_opencode_cost()
+    from config import load_config
+    cfg = load_config()
+    return fetch_opencode_cost(subprocess_timeout=cfg.subprocess_timeout, opencode_bin=cfg.opencode_bin)
 
 
 def _agy_quota():
@@ -72,108 +72,21 @@ def _codex_quota():
 
 def _claude_quota():
     from claude_quota import fetch_claude_quota
-    return fetch_claude_quota()
-
-
-def _normalize_opencode(raw):
-    if not raw or 'error' in raw:
-        return None
-    return {
-        'opencode': {
-            'total_cost': {
-                'used': raw.get('total_cost', 0),
-                'total': 0,
-                'remaining_pct': 100.0,
-                'refreshes_in_seconds': 0,
-            }
-        }
-    }
-
-
-def _normalize_agy(raw):
-    if not raw or 'error' in raw:
-        return None
-    result = {}
-    plan = raw.get('plan', 'Gemini Code Assist')
-    result['_plan'] = plan
-    for group_key, limits in raw.items():
-        if group_key == 'plan' or not isinstance(limits, dict):
-            continue
-        result[group_key] = {}
-        for limit_key, info in limits.items():
-            if not isinstance(info, dict):
-                continue
-            result[group_key][limit_key] = {
-                'used': info.get('used', 0.0),
-                'total': info.get('total', 100.0),
-                'remaining_pct': info.get('remaining_pct', 0.0),
-                'refreshes_in_seconds': info.get('refreshes_in', info.get('refreshes_in_seconds', 0)),
-            }
-    return result
+    from config import load_config
+    return fetch_claude_quota(network_timeout=load_config().network_timeout)
 
 
 def _normalize_codex(raw):
-    """Delegates to the single canonical normalizer in codex_quota so this
-    fallback registry and the YAML provider cannot drift apart."""
+    """Delegates to the canonical normalizer (including legacy `'total_used_usd' in raw`)."""
     from codex_quota import normalize_quota
-    result = normalize_quota(raw)
-    if result is None:
-        return None
-    # Legacy compatibility: snapshots recorded while the collector still read
-    # the OpenAI billing API stored a cost figure rather than a rate limit.
-    # The collector no longer produces this, but stored history may.
-    if 'openai' not in result and isinstance(raw, dict) and 'total_used_usd' in raw:
-        result['openai'] = {
-            'cost': {
-                'used': raw['total_used_usd'],
-                'total': raw.get('hard_limit_usd', 0),
-                'remaining': raw.get('remaining_usd', 0),
-            }
-        }
-    return result
+    return normalize_quota(raw)
 
 
-def _normalize_claude(raw):
-    if not raw or 'error' in raw:
-        return None
-    from util import parse_iso_seconds
-    result = {}
-    plan = raw.get('subscription_type', 'pro')
-    result['_plan'] = f"Claude {plan.title()}"
-    if 'five_hour' in raw:
-        fh = raw['five_hour']
-        result['session'] = {
-            'five_hour': {
-                'used': fh.get('utilization', 0.0),
-                'total': 100.0,
-                'remaining_pct': 100.0 - fh.get('utilization', 0.0),
-                'refreshes_in_seconds': parse_iso_seconds(fh.get('resets_at', '')),
-            }
-        }
-    if 'seven_day' in raw:
-        wd = raw['seven_day']
-        result['weekly'] = {
-            'all_models': {
-                'used': wd.get('utilization', 0.0),
-                'total': 100.0,
-                'remaining_pct': 100.0 - wd.get('utilization', 0.0),
-                'refreshes_in_seconds': parse_iso_seconds(wd.get('resets_at', '')),
-            }
-        }
-    for lim in raw.get('limits', []):
-        if lim.get('kind') == 'weekly_scoped':
-            scope_model = lim.get('scope', {}).get('model', {})
-            model_name = scope_model.get('display_name')
-            if model_name:
-                if 'weekly' not in result:
-                    result['weekly'] = {}
-                result['weekly'][model_name] = {
-                    'used': lim.get('percent', 0.0),
-                    'total': 100.0,
-                    'remaining_pct': 100.0 - lim.get('percent', 0.0),
-                    'refreshes_in_seconds': parse_iso_seconds(lim.get('resets_at', '')),
-                }
-    return result
+def _lazy_attr(module_name: str, attr_name: str):
+    def _fn(raw):
+        import importlib
+        return getattr(importlib.import_module(module_name), attr_name)(raw)
+    return _fn
 
 
 # --- The registry ---
@@ -185,37 +98,16 @@ def _register(entry: _SourceEntry):
     _SOURCES[entry.name] = entry
 
 
-_register(_SourceEntry(
-    name='opencode',
-    parser=_make_opencode_parser,
-    quota_collector=_opencode_quota,
-    quota_normalizer=_normalize_opencode,
-    display_name='OpenCode',
-))
-
-_register(_SourceEntry(
-    name='agy',
-    parser=_make_agy_parser,
-    quota_collector=_agy_quota,
-    quota_normalizer=_normalize_agy,
-    display_name='Antigravity',
-))
-
-_register(_SourceEntry(
-    name='codex',
-    parser=_make_codex_parser,
-    quota_collector=_codex_quota,
-    quota_normalizer=_normalize_codex,
-    display_name='Codex',
-))
-
-_register(_SourceEntry(
-    name='claude',
-    parser=_make_claude_parser,
-    quota_collector=_claude_quota,
-    quota_normalizer=_normalize_claude,
-    display_name='Claude',
-))
+for _entry in (
+    _SourceEntry('opencode', _make_opencode_parser, _opencode_quota,
+                 _lazy_attr('opencode_quota', 'normalize_opencode_quota'), 'OpenCode'),
+    _SourceEntry('agy', _make_agy_parser, _agy_quota,
+                 _lazy_attr('quota_parser', 'normalize_agy_quota'), 'Antigravity'),
+    _SourceEntry('codex', _make_codex_parser, _codex_quota, _normalize_codex, 'Codex'),
+    _SourceEntry('claude', _make_claude_parser, _claude_quota,
+                 _lazy_attr('claude_quota', 'normalize_claude_quota'), 'Claude'),
+):
+    _register(_entry)
 
 
 def get_source(name: str) -> _SourceEntry | None:

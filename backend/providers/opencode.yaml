@@ -1,7 +1,7 @@
 # Human-readable name shown in dashboard tabs
 display_name: "OpenCode"
 # Chart color in oklch() format
-color: "oklch(0.527 0.135 250)"
+color: "oklch(0.56 0.215 252)"
 
 # Defines how to fetch and parse usage data
 usage:

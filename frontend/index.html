@@ -5,7 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Model Usage Dashboard</title>
     <meta name="description" content="Live model usage and quota dashboard for Antigravity, OpenCode, Codex, and Claude">
-    <link rel="stylesheet" href="index.css?v=4">
+    <link rel="icon" type="image/svg+xml" href="favicon.svg?v=8">
+    <link rel="icon" type="image/x-icon" href="favicon.ico?v=8" sizes="16x16 32x32 48x48">
+    <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=8">
+    <script src="js/theme-init.js?v=8"></script>
+    <link rel="stylesheet" href="index.css?v=8">
     <script src="chart.js" defer></script>
     <script src="hammer.js" defer></script>
     <script src="chartjs-plugin-zoom.js" defer></script>
@@ -13,45 +17,62 @@
 <body>
     <div class="container">
         <header>
-            <h1>USAGE · DASHBOARD</h1>
+            <div class="brand">
+                <img class="brand-icon" src="favicon.svg?v=8" width="26" height="26" alt="" aria-hidden="true">
+                <h1>USAGE · DASHBOARD</h1>
+            </div>
             <div class="header-right">
                 <div class="tabs" id="source-tabs" role="tablist" aria-label="Data source">
                     <button class="tab active" data-source="combined" id="tab-combined" role="tab" aria-selected="true" aria-controls="panel-main">
                         All
                     </button>
                 </div>
-                <div class="time-range-buttons" role="group" aria-label="Time range">
-                    <button class="range-btn" data-range="1h" aria-label="Last hour">1h</button>
-                    <button class="range-btn" data-range="6h" aria-label="Last 6 hours">6h</button>
-                    <button class="range-btn" data-range="1d" aria-label="Last 24 hours">1d</button>
-                    <button class="range-btn" data-range="1w" aria-label="Last week">1w</button>
-                    <button class="range-btn" data-range="1m" aria-label="Last month">1m</button>
-                    <button class="range-btn" data-range="3m" aria-label="Last 3 months">3m</button>
-                    <button class="range-btn active" data-range="all" aria-label="All time">All</button>
-                </div>
-                <button class="refresh-btn" id="refresh-btn" aria-label="Refresh data" title="Refresh data">
-                    <span class="refresh-icon-wrapper">
-                        <svg class="refresh-icon" viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M21.5 2v6h-6M2.5 22v-6h6"></path>
-                            <path d="M2 11.5a10 10 0 0 1 18.8-4.3L21.5 8M22 12.5a10 10 0 0 1-18.8 4.3L2.5 16"></path>
-                        </svg>
-                        <svg class="check-icon" viewBox="0 0 24 24" width="15" height="15" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polyline points="20 6 9 17 4 12"></polyline>
-                        </svg>
-                    </span>
-                    <span class="refresh-text" id="refresh-text">Refresh</span>
-                </button>
-                <!-- Poll cadence, compact: one tick per expected cycle (filled =
-                     the write landed, hollow = it did not) plus a countdown to
-                     the next expected write. -->
-                <div class="cycle-meter" id="cycle-strip" title="Polling cadence">
-                    <div class="status-indicator" id="status-indicator" role="status" aria-live="polite" aria-atomic="true">
-                        <span class="dot" aria-hidden="true"></span>
-                        <span id="status-text" class="visually-hidden">Live</span>
+                <div class="header-controls">
+                    <div class="time-range-buttons" role="group" aria-label="Time range">
+                        <button class="range-btn" data-range="1h" aria-label="Last hour">1h</button>
+                        <button class="range-btn" data-range="6h" aria-label="Last 6 hours">6h</button>
+                        <button class="range-btn" data-range="1d" aria-label="Last 24 hours">1d</button>
+                        <button class="range-btn" data-range="1w" aria-label="Last week">1w</button>
+                        <button class="range-btn" data-range="1m" aria-label="Last month">1m</button>
+                        <button class="range-btn" data-range="3m" aria-label="Last 3 months">3m</button>
+                        <button class="range-btn active" data-range="all" aria-label="All time">All</button>
                     </div>
-                    <div class="cycle-ticks" id="cycle-ticks" aria-hidden="true"></div>
-                    <span class="cycle-countdown" id="cycle-countdown" aria-hidden="true"></span>
-                    <span class="visually-hidden" id="cycle-summary" role="status" aria-live="polite"></span>
+                    <div class="header-utility">
+                        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Switch to Midnight Dark theme" title="Switch theme">
+                            <svg class="theme-icon theme-icon--sun" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="12" cy="12" r="4.2"></circle>
+                                <path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M4.93 19.07l1.56-1.56M17.51 6.49l1.56-1.56"></path>
+                            </svg>
+                            <svg class="theme-icon theme-icon--moon" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                            </svg>
+                            <span class="theme-text" id="theme-text">Light</span>
+                        </button>
+                        <button class="refresh-btn" id="refresh-btn" aria-label="Refresh data" title="Refresh data">
+                            <span class="refresh-icon-wrapper">
+                                <svg class="refresh-icon" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M21.5 2v6h-6M2.5 22v-6h6"></path>
+                                    <path d="M2 11.5a10 10 0 0 1 18.8-4.3L21.5 8M22 12.5a10 10 0 0 1-18.8 4.3L2.5 16"></path>
+                                </svg>
+                                <svg class="check-icon" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <polyline points="20 6 9 17 4 12"></polyline>
+                                </svg>
+                            </span>
+                            <span class="refresh-text" id="refresh-text">Refresh</span>
+                        </button>
+                        <!-- Poll cadence, compact: one tick per expected cycle (filled =
+                             the write landed, hollow = it did not) plus a countdown to
+                             the next expected write. -->
+                        <div class="cycle-meter" id="cycle-strip" title="Polling cadence">
+                            <div class="status-indicator" id="status-indicator" role="status" aria-live="polite" aria-atomic="true">
+                                <span class="dot" aria-hidden="true"></span>
+                                <span id="status-text" class="visually-hidden">Live</span>
+                            </div>
+                            <div class="cycle-ticks" id="cycle-ticks" aria-hidden="true"></div>
+                            <span class="cycle-countdown" id="cycle-countdown" aria-hidden="true"></span>
+                            <span class="visually-hidden" id="cycle-summary" role="status" aria-live="polite"></span>
+                        </div>
+                    </div>
                 </div>
             </div>
         </header>
@@ -75,23 +96,53 @@
                 <div class="stats-overview">
                     <h2 class="section-title">Overview <span id="time-range-label" class="section-subtitle"></span></h2>
                     <div class="overview-cards">
-                        <div class="card" id="card-sessions-messages">
+                        <div class="card kpi-card" id="card-sessions-messages">
                             <h3>Sessions / Messages</h3>
-                            <p id="total-sessions" class="skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
-                            <p id="total-messages" class="card-sub skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                            <div class="kpi-split">
+                                <div class="kpi-metric">
+                                    <span class="kpi-sublabel">Sessions</span>
+                                    <p id="total-sessions" class="kpi-value skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                                </div>
+                                <div class="kpi-metric">
+                                    <span class="kpi-sublabel">Messages</span>
+                                    <p id="total-messages" class="kpi-value card-sub skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                                </div>
+                            </div>
+                            <div class="kpi-footer" id="sessions-meta">&nbsp;</div>
                         </div>
-                        <div class="card" id="card-tokens">
+                        <div class="card kpi-card" id="card-tokens">
                             <h3>Input / Output Tokens</h3>
-                            <p id="input-tokens" class="skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
-                            <p id="output-tokens" class="card-sub skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                            <div class="kpi-split">
+                                <div class="kpi-metric">
+                                    <span class="kpi-sublabel">Input</span>
+                                    <p id="input-tokens" class="kpi-value skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                                </div>
+                                <div class="kpi-metric">
+                                    <span class="kpi-sublabel">Output</span>
+                                    <p id="output-tokens" class="kpi-value card-sub skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                                </div>
+                            </div>
+                            <div class="kpi-bar-wrap">
+                                <div class="kpi-bar" aria-hidden="true">
+                                    <span id="tokens-in-bar" class="kpi-bar-fill kpi-bar-in" style="width:0%"></span>
+                                </div>
+                                <div class="kpi-footer" id="tokens-meta">&nbsp;</div>
+                            </div>
                         </div>
-                        <div class="card" id="card-cache">
+                        <div class="card kpi-card" id="card-cache">
                             <h3>Cache Reads</h3>
-                            <p id="cache-reads" class="skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                            <p id="cache-reads" class="kpi-hero skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                            <div class="kpi-bar-wrap">
+                                <div class="kpi-bar" aria-hidden="true">
+                                    <span id="cache-hit-bar" class="kpi-bar-fill kpi-bar-cache" style="width:0%"></span>
+                                </div>
+                                <div class="kpi-footer" id="cache-meta">&nbsp;</div>
+                            </div>
                         </div>
-                        <div class="card" id="card-cost">
+                        <div class="card kpi-card kpi-card--cost" id="card-cost">
                             <h3>Total Cost</h3>
-                            <p id="total-cost" class="skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                            <p id="total-cost" class="kpi-hero kpi-cost-value skeleton skeleton-text"><span class="visually-hidden">Loading</span></p>
+                            <div class="kpi-footer" id="cost-meta">API-equivalent estimate</div>
                         </div>
                     </div>
                 </div>
@@ -106,11 +157,16 @@
             <section class="charts-section">
                 <div class="chart-container chart-history">
                     <div class="chart-header">
-                        <h2>Historical Token Usage</h2>
-                        <p class="chart-tip">Scroll to zoom, drag to pan, or double-click to reset.</p>
-                        <div class="mode-toggle" role="group" aria-label="Chart mode">
-                            <button class="mode-btn" data-mode="total" aria-label="Total mode, stacked area chart">Total</button>
-                            <button class="mode-btn active" data-mode="rate" aria-label="Rate mode, individual line graphs">Rate</button>
+                        <div class="chart-heading-group">
+                            <h2>Historical Token Usage</h2>
+                            <p class="chart-tip">Scroll to zoom · drag to pan · double-click to reset</p>
+                        </div>
+                        <div class="chart-actions">
+                            <button type="button" class="reset-zoom-btn" id="reset-zoom-btn" aria-label="Reset chart zoom" title="Reset zoom" hidden>Reset</button>
+                            <div class="mode-toggle" role="group" aria-label="Chart mode">
+                                <button class="mode-btn" data-mode="total" aria-label="Total mode, stacked area chart">Total</button>
+                                <button class="mode-btn active" data-mode="rate" aria-label="Rate mode, individual line graphs">Rate</button>
+                            </div>
                         </div>
                     </div>
                     <div class="chart-canvas">
@@ -118,7 +174,10 @@
                     </div>
                 </div>
                 <div class="chart-container chart-donut">
-                    <h2>Model Distribution</h2>
+                    <div class="chart-header chart-header--donut">
+                        <h2>Model Distribution</h2>
+                        <span id="donut-summary" class="chart-meta"></span>
+                    </div>
                     <div class="chart-canvas">
                         <canvas id="modelChart" role="img" aria-label="Share of tokens by model. The Models table below lists the same figures."></canvas>
                     </div>
@@ -126,21 +185,30 @@
             </section>
 
             <section class="models-list" aria-label="Model breakdown">
-                <h2>Models</h2>
+                <div class="models-header">
+                    <div class="models-title-group">
+                        <h2>Models</h2>
+                        <span id="models-count" class="count-pill" aria-live="polite"></span>
+                    </div>
+                    <div class="models-filter-wrap">
+                        <input type="search" id="model-filter" class="model-filter-input" placeholder="Filter model or source…" aria-label="Filter models by name or source" autocomplete="off" spellcheck="false">
+                    </div>
+                </div>
                 <div class="table-wrapper">
                     <table id="models-table">
                         <thead>
                             <tr>
                                 <th data-sort="model_name" class="sortable" scope="col" aria-sort="none">Model <span class="sort-arrow" aria-hidden="true"></span></th>
+                                <th data-sort="messages" class="sortable" scope="col" aria-sort="none">Msgs <span class="sort-arrow" aria-hidden="true"></span></th>
                                 <th data-sort="input_tokens" class="sortable" scope="col" aria-sort="none">Input <span class="sort-arrow" aria-hidden="true"></span></th>
                                 <th data-sort="output_tokens" class="sortable" scope="col" aria-sort="none">Output <span class="sort-arrow" aria-hidden="true"></span></th>
                                 <th data-sort="total" class="sortable sort-desc" scope="col" aria-sort="descending">Total <span class="sort-arrow" aria-hidden="true"></span></th>
-                                <th data-sort="pct" class="sortable" scope="col" aria-sort="none">% <span class="sort-arrow" aria-hidden="true"></span></th>
+                                <th data-sort="pct" class="sortable" scope="col" aria-sort="none">Share <span class="sort-arrow" aria-hidden="true"></span></th>
                                 <th data-sort="cost" class="sortable" scope="col" aria-sort="none">Cost <span class="sort-arrow" aria-hidden="true"></span></th>
                             </tr>
                         </thead>
                         <tbody id="models-tbody">
-                            <tr><td colspan="6"><div class="skeleton skeleton-text" aria-label="Loading models"></div></td></tr>
+                            <tr><td colspan="7"><div class="skeleton skeleton-text" aria-label="Loading models"></div></td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -153,6 +221,6 @@
         </footer>
     </div>
 
-    <script type="module" src="js/main.js?v=4"></script>
+    <script type="module" src="js/main.js?v=7"></script>
 </body>
 </html>

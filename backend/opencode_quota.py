@@ -18,7 +18,8 @@ def _cost_from_result(result):
     }
 
 
-def fetch_opencode_cost():
+def fetch_opencode_cost(subprocess_timeout: int | None = None,
+                        opencode_bin: str | None = None):
     global _CACHE
     now = time.time()
     # Fast path: the usage parser already ran `opencode stats --models`
@@ -32,10 +33,15 @@ def fetch_opencode_cost():
         return _CACHE[1]
 
     try:
-        from config import load_config
-        cfg = load_config()
-        result = OpenCodeParser(timeout=cfg.subprocess_timeout,
-                                opencode_bin=cfg.opencode_bin).parse()
+        if subprocess_timeout is None or opencode_bin is None:
+            from config import load_config
+            cfg = load_config()
+            if subprocess_timeout is None:
+                subprocess_timeout = cfg.subprocess_timeout
+            if opencode_bin is None:
+                opencode_bin = cfg.opencode_bin
+        result = OpenCodeParser(timeout=subprocess_timeout,
+                                opencode_bin=opencode_bin).parse()
         data = _cost_from_result(result)
         _CACHE = (now, data)
         return data
@@ -43,3 +49,19 @@ def fetch_opencode_cost():
         if _CACHE:
             return _CACHE[1]
         return {'error': str(e)}
+
+
+def normalize_opencode_quota(raw) -> dict | None:
+    """Canonical OpenCode quota normalizer shared by registry and provider."""
+    if not raw or not isinstance(raw, dict) or 'error' in raw:
+        return None
+    return {
+        'opencode': {
+            'total_cost': {
+                'used': raw.get('total_cost', 0),
+                'total': 0,
+                'remaining_pct': 100.0,
+                'refreshes_in_seconds': 0,
+            }
+        }
+    }

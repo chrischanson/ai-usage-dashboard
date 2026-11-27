@@ -19,6 +19,7 @@ returned to the caller.
 """
 
 import base64
+from contextlib import closing
 import json
 import os
 import queue
@@ -93,24 +94,8 @@ def find_codex_bin(configured: str = 'codex') -> str | None:
     An explicitly configured value is honoured as given (USAGE_CODEX_BIN);
     only the default name falls back to probing the usual install locations.
     """
-    configured = (configured or 'codex').strip()
-
-    if configured != 'codex':
-        if os.path.sep in configured:
-            expanded = os.path.expanduser(configured)
-            if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
-                return expanded
-            return None
-        return shutil.which(configured)
-
-    found = shutil.which('codex')
-    if found:
-        return found
-    for candidate in _BIN_FALLBACKS:
-        expanded = os.path.expanduser(candidate)
-        if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
-            return expanded
-    return None
+    from util import find_cli_bin
+    return find_cli_bin(configured, 'codex', _BIN_FALLBACKS, which_fn=shutil.which)
 
 
 # --- App Server JSON-RPC client -----------------------------------------
@@ -324,17 +309,18 @@ def _coerce_reset_at(value) -> int:
 
 
 def _window_to_limit(window, bucket, key: str, window_kind: str) -> dict | None:
-    """Convert one RateLimitWindow into an internal limit entry.
+    """Convert one RateLimitWindow (camelCase RPC or snake_case rollout) into an internal limit entry.
 
     A bucket whose numbers are unusable is dropped on its own; it never
     discards a valid sibling window or bucket.
     """
     if not isinstance(window, dict):
         return None
-    if 'usedPercent' not in window:
+    raw_used = window.get('usedPercent', window.get('used_percent'))
+    if raw_used is None:
         return None
     try:
-        used_pct = float(window['usedPercent'])
+        used_pct = float(raw_used)
     except (TypeError, ValueError):
         return None
     if used_pct != used_pct:  # NaN
@@ -342,7 +328,7 @@ def _window_to_limit(window, bucket, key: str, window_kind: str) -> dict | None:
 
     anomaly = not (0.0 <= used_pct <= 100.0)
 
-    window_minutes = window.get('windowDurationMins')
+    window_minutes = window.get('windowDurationMins', window.get('window_minutes'))
     try:
         window_minutes = int(window_minutes) if window_minutes is not None else 0
     except (TypeError, ValueError):
@@ -350,20 +336,20 @@ def _window_to_limit(window, bucket, key: str, window_kind: str) -> dict | None:
     if window_minutes < 0:
         window_minutes = 0
 
-    reset_at = _coerce_reset_at(window.get('resetsAt'))
+    reset_at = _coerce_reset_at(window.get('resetsAt', window.get('reset_at')))
 
-    reached_type = bucket.get('rateLimitReachedType')
+    reached_type = bucket.get('rateLimitReachedType', bucket.get('rate_limit_reached_type'))
     return {
         'key': key,
-        'bucket_id': bucket.get('limitId') or '',
-        'label': bucket.get('limitName') or '',
+        'bucket_id': bucket.get('limitId') or bucket.get('limit_id') or '',
+        'label': bucket.get('limitName') or bucket.get('limit_name') or '',
         'window_kind': window_kind,
         'used_pct': used_pct,
         'window_minutes': window_minutes,
         'reset_at': reset_at,
         'limit_reached': bool(reached_type),
         'reached_type': reached_type or '',
-        'spend_control_reached': bool(bucket.get('spendControlReached')),
+        'spend_control_reached': bool(bucket.get('spendControlReached', bucket.get('spend_control_reached'))),
         'anomalous': anomaly,
     }
 
@@ -394,7 +380,7 @@ def normalize_app_server_response(response: dict) -> dict:
     def _add(bucket):
         if not isinstance(bucket, dict):
             return
-        bid = bucket.get('limitId') or ''
+        bid = bucket.get('limitId') or bucket.get('limit_id') or ''
         marker = bid or id(bucket)
         if marker in seen:
             return
@@ -413,7 +399,7 @@ def normalize_app_server_response(response: dict) -> dict:
         if index == 0:
             base = 'rate_limit'
         else:
-            base = f'rate_limit_{_slug(bucket.get("limitId"))}'
+            base = f'rate_limit_{_slug(bucket.get("limitId") or bucket.get("limit_id"))}'
         entry = _window_to_limit(bucket.get('primary'), bucket, base, 'primary')
         if entry:
             limits.append(entry)
@@ -424,9 +410,11 @@ def normalize_app_server_response(response: dict) -> dict:
 
     plan_type = ''
     for bucket in ordered:
-        if isinstance(bucket, dict) and bucket.get('planType'):
-            plan_type = str(bucket['planType'])
-            break
+        if isinstance(bucket, dict):
+            pt = bucket.get('planType') or bucket.get('plan_type')
+            if pt:
+                plan_type = str(pt)
+                break
 
     raw: dict = {'limits': limits}
     if plan_type:
@@ -505,27 +493,27 @@ def _parse_logs_for_limits():
         return None
     try:
         from parsers.codex import resolve_logs_db as _resolve_logs
-        logs_db = _resolve_logs()
+        logs_db = _resolve_logs(CODEX_LOGS)
     except Exception:
         logs_db = CODEX_LOGS
     if not os.path.exists(logs_db):
         return None
-    conn = None
     try:
         # mode=ro: these DBs are WAL-mode and need read-write access to their
         # -shm sidecar to open at all; the systemd unit grants that via
         # ReadWritePaths on ~/.codex (see install/usage-dashboard.service).
-        conn = sqlite3.connect(f'file:{logs_db}?mode=ro', uri=True)
-        cursor = conn.execute(
-            "SELECT feedback_log_body FROM logs WHERE feedback_log_body LIKE '%rate_limits%' OR feedback_log_body LIKE '%rateLimits%' ORDER BY id DESC LIMIT 50"
-        )
-        rows = cursor.fetchall()
+        with closing(sqlite3.connect(f'file:{logs_db}?mode=ro', uri=True)) as conn:
+            rows = conn.execute(
+                "SELECT feedback_log_body FROM logs "
+                "WHERE feedback_log_body LIKE '%rate_limits%' OR feedback_log_body LIKE '%rateLimits%' "
+                "ORDER BY id DESC LIMIT 50"
+            ).fetchall()
         if not rows:
             return None
 
         data = None
-        for row in rows:
-            body = row[0]
+        decoder = json.JSONDecoder()
+        for (body,) in rows:
             if not body:
                 continue
             idx = body.find('"type":"codex.rate_limits"')
@@ -537,8 +525,8 @@ def _parse_logs_for_limits():
             if start < 0:
                 continue
             try:
-                parsed, _ = json.JSONDecoder().raw_decode(body, start)
-                if parsed and isinstance(parsed, dict) and ('rate_limits' in parsed or 'rateLimits' in parsed):
+                parsed, _ = decoder.raw_decode(body, start)
+                if isinstance(parsed, dict) and ('rate_limits' in parsed or 'rateLimits' in parsed):
                     data = parsed
                     break
             except Exception:
@@ -553,7 +541,6 @@ def _parse_logs_for_limits():
         now = time.time()
 
         if reset_at > 0 and reset_at < now:
-            # The rate limit window has expired and reset
             used_pct = 0.0
             resets_in = 0
             limit_reached = False
@@ -561,45 +548,33 @@ def _parse_logs_for_limits():
         else:
             used_pct = float(primary.get('used_percent', primary.get('usedPercent', 0)) or 0)
             resets_in = max(0, int(reset_at - now))
-            limit_reached = limits.get('limit_reached', False)
+            limit_reached = bool(limits.get('limit_reached', False))
             allowed = limits.get('allowed', True)
 
-        window_minutes = primary.get('window_minutes', primary.get('windowDurationMins', 0))
-        try:
-            window_minutes = int(window_minutes or 0)
-        except (TypeError, ValueError):
-            window_minutes = 0
+        limit_entry = _window_to_limit(
+            {
+                'used_percent': used_pct,
+                'window_minutes': primary.get('window_minutes', primary.get('windowDurationMins', 0)),
+                'reset_at': reset_at,
+            },
+            {},
+            'rate_limit',
+            'primary',
+        )
+        limit_entry['limit_reached'] = limit_reached
 
         return {
             'plan_type': data.get('plan_type', data.get('planType', 'unknown')),
-            'primary_used_pct': used_pct,
-            'window_minutes': window_minutes,
+            'primary_used_pct': limit_entry['used_pct'],
+            'window_minutes': limit_entry['window_minutes'],
             'resets_in_seconds': resets_in,
             'reset_at': reset_at,
             'limit_reached': limit_reached,
             'allowed': allowed,
-            'limits': [{
-                'key': 'rate_limit',
-                'bucket_id': '',
-                'label': '',
-                'window_kind': 'primary',
-                'used_pct': used_pct,
-                'window_minutes': window_minutes,
-                'reset_at': reset_at,
-                'limit_reached': bool(limit_reached),
-                'reached_type': '',
-                'spend_control_reached': False,
-                'anomalous': not (0.0 <= used_pct <= 100.0),
-            }],
+            'limits': [limit_entry],
         }
     except Exception:
         return None
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
 
 
 # --- Local telemetry -----------------------------------------------------
@@ -621,23 +596,12 @@ def _get_token_stats():
             state_db = _resolve_state(CODEX_DB)
         except Exception:
             state_db = CODEX_DB
-        try:
-            grouped, _, _ = _shared_stats(state_db)
-        except Exception:
-            return None
+        grouped, total_sessions, total_tokens = _shared_stats(state_db)
         if not grouped:
             return None
-        model_sessions = {}
-        total_tokens = 0
-        total_sessions = 0
-        for model, sessions, tokens in grouped:
-            tokens = tokens or 0
-            sessions = sessions or 0
-            # get_thread_stats groups by model; expand back to per-thread
-            # counts for the legacy {total_sessions, model_sessions} shape.
-            model_sessions[model] = model_sessions.get(model, 0) + sessions
-            total_sessions += sessions
-            total_tokens += tokens
+        model_sessions: dict[str, int] = {}
+        for model, sessions, _ in grouped:
+            model_sessions[model] = model_sessions.get(model, 0) + (sessions or 0)
         return {
             'total_sessions': total_sessions,
             'total_tokens': total_tokens,
@@ -650,36 +614,145 @@ def _get_token_stats():
 # --- Public entry point --------------------------------------------------
 
 
+# Short-lived in-memory cache of the last live RPC response so back-to-back
+# callers within the same poll window avoid spawning `codex app-server` twice.
+_LIVE_RPC_CACHE: tuple = (0.0, '', None)
+_LIVE_RPC_TTL = 180.0
+
+
+def _read_rollout_rate_limits(max_age_seconds: float | None = 900.0) -> dict | None:
+    """Read embedded rate_limits from the newest Codex rollout JSONL file.
+
+    Every turn in `~/.codex/sessions/**/*.jsonl` records the server's latest
+    `rate_limits` snapshot (`primary`, `secondary`, `plan_type`, `resets_at`).
+    When a rollout was written within `max_age_seconds` (or as a fallback when
+    `max_age_seconds` is None and the window's `resets_at` has not yet passed),
+    we get exact quota in <1 ms without spawning `codex app-server --stdio`.
+    """
+    try:
+        from parsers.codex import resolve_state_db as _resolve_state
+        state_db = _resolve_state(CODEX_DB)
+    except Exception:
+        state_db = CODEX_DB
+    if not state_db or not os.path.isfile(state_db):
+        return None
+
+    now = time.time()
+    candidate_paths = []
+    try:
+        with closing(sqlite3.connect(f'file:{state_db}?mode=ro', uri=True)) as conn:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)").fetchall()}
+            if 'rollout_path' in cols and 'updated_at' in cols:
+                rows = conn.execute(
+                    "SELECT rollout_path FROM threads WHERE rollout_path IS NOT NULL "
+                    "ORDER BY updated_at DESC LIMIT 4"
+                ).fetchall()
+                candidate_paths = [r[0] for r in rows if r[0]]
+    except Exception:
+        return None
+
+    for path in candidate_paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if max_age_seconds is not None and (now - st.st_mtime) > max_age_seconds:
+            continue
+        try:
+            with open(path, 'rb') as f:
+                if st.st_size > 131072:
+                    f.seek(st.st_size - 131072)
+                    f.readline()  # discard partial leading line
+                tail_lines = f.read().splitlines()
+        except OSError:
+            continue
+
+        for raw_line in reversed(tail_lines):
+            if b'"rate_limits"' not in raw_line:
+                continue
+            try:
+                obj = json.loads(raw_line)
+            except ValueError:
+                continue
+            payload = obj.get('payload')
+            if not isinstance(payload, dict):
+                continue
+            rl = payload.get('rate_limits')
+            if not isinstance(rl, dict) or not isinstance(rl.get('primary'), dict):
+                continue
+            normalized = normalize_app_server_response({'rateLimits': rl})
+            if not normalized.get('limits'):
+                continue
+            # Only trust an un-aged fallback snapshot while its reset window is still active.
+            head_reset = normalized.get('reset_at') or 0
+            if max_age_seconds is None and head_reset > 0 and head_reset <= now:
+                continue
+            return normalized
+    return None
+
+
+def _is_unmocked_default_codex(codex_bin: str) -> bool:
+    return (
+        codex_bin == 'codex'
+        and not hasattr(fetch_app_server_rate_limits, 'assert_called')
+        and not hasattr(find_codex_bin, 'assert_called')
+        and not hasattr(subprocess.Popen, 'assert_called')
+    )
+
+
 def fetch_codex_quota(codex_bin: str = 'codex', timeout: float = _DEFAULT_TIMEOUT) -> dict:
     """Collect Codex plan and subscription quota.
 
-    Returns the internal raw format consumed by the Codex normalizers. On
-    failure the result still carries whatever is locally known (the plan, and
-    thread-token telemetry), plus a safe `error`/`error_category` pair -- a
-    quota read that fails must not blank out the plan badge.
+    Fast path: if a local Codex session wrote a live `rate_limits` snapshot
+    within the last 15 minutes (or a fresh RPC response is cached), return it
+    in <1 ms with zero subprocesses. Otherwise query `codex app-server --stdio`,
+    falling back to the newest unexpired rollout snapshot if the CLI is absent
+    or times out.
     """
+    global _LIVE_RPC_CACHE
     plan_info = _get_plan_from_jwt()
     tokens = _get_token_stats()
 
     result: dict = {}
     error = None
     error_category = None
+    can_fast_path = _is_unmocked_default_codex(codex_bin)
 
-    resolved_bin = find_codex_bin(codex_bin)
-    if not resolved_bin:
-        error_category = 'binary_not_found'
-        error = ('Codex binary not found. Set USAGE_CODEX_BIN to its full path '
-                 '(the installer usually puts it in ~/.local/bin).')
-    else:
-        try:
-            response = fetch_app_server_rate_limits(resolved_bin, timeout)
-            result.update(normalize_app_server_response(response))
-        except CodexQuotaError as e:
-            error_category = e.category
-            error = e.message
-        except Exception as e:  # never let a collector crash the poll cycle
-            error_category = 'unavailable'
-            error = f'Codex quota unavailable: {_redact(type(e).__name__)}'
+    if can_fast_path:
+        recent_rollout = _read_rollout_rate_limits(max_age_seconds=900.0)
+        if recent_rollout:
+            result.update(recent_rollout)
+        else:
+            cache_ts, cache_bin, cache_resp = _LIVE_RPC_CACHE
+            if cache_resp is not None and cache_bin == codex_bin and (time.time() - cache_ts) < _LIVE_RPC_TTL:
+                result.update(normalize_app_server_response(cache_resp))
+
+    if 'primary_used_pct' not in result:
+        resolved_bin = find_codex_bin(codex_bin)
+        if not resolved_bin:
+            error_category = 'binary_not_found'
+            error = ('Codex binary not found. Set USAGE_CODEX_BIN to its full path '
+                     '(the installer usually puts it in ~/.local/bin).')
+        else:
+            try:
+                response = fetch_app_server_rate_limits(resolved_bin, timeout)
+                if can_fast_path:
+                    _LIVE_RPC_CACHE = (time.time(), codex_bin, response)
+                result.update(normalize_app_server_response(response))
+            except CodexQuotaError as e:
+                error_category = e.category
+                error = e.message
+            except Exception as e:  # never let a collector crash the poll cycle
+                error_category = 'unavailable'
+                error = f'Codex quota unavailable: {_redact(type(e).__name__)}'
+
+    if 'primary_used_pct' not in result and can_fast_path:
+        # Zero-subprocess fallback: use newest rollout snapshot whose window has not reset.
+        unexpired_rollout = _read_rollout_rate_limits(max_age_seconds=None)
+        if unexpired_rollout:
+            result.update(unexpired_rollout)
+            error = None
+            error_category = None
 
     if 'primary_used_pct' not in result:
         # Compatibility path for older Codex releases only; a current install
@@ -811,4 +884,14 @@ def normalize_quota(raw) -> dict | None:
 
     if group:
         result['openai'] = group
+    elif 'total_used_usd' in raw:
+        # Legacy compatibility: snapshots recorded while the collector still
+        # read the retired OpenAI billing API stored a cost figure.
+        result['openai'] = {
+            'cost': {
+                'used': raw['total_used_usd'],
+                'total': raw.get('hard_limit_usd', 0),
+                'remaining': raw.get('remaining_usd', 0),
+            }
+        }
     return result

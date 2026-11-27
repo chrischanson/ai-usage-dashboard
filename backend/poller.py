@@ -3,14 +3,17 @@ import os
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import logging
 import threading
 import time
 from config import Config
-from db import connect, init_schema, record_observation, record_quota, record_status, prune, get_source_state, set_source_state
+from db import (
+    connect, init_schema, record_observation, record_quota,
+    record_status, prune, warm_caches, get_source_state, set_source_state,
+)
 from source_registry import get_all_sources, get_source
-from util import parse_iso_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -110,24 +113,55 @@ class Poller:
     def run_once(self, conn):
         now = time.time()
         cycle_ts = (int(now) // self.cfg.poll_interval) * self.cfg.poll_interval
-        init_schema(conn)
+        try:
+            ver = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        except Exception:
+            ver = None
+        if not ver or ver[0] != '6':
+            init_schema(conn)
 
         sources = get_all_sources()
-        for name, entry in sources.items():
-            if entry.parser:
-                self._poll_usage(conn, cycle_ts, name, entry)
-            if entry.quota_collector:
-                self._poll_quota_source(conn, cycle_ts, name, entry.quota_collector)
+
+        # Phase 1: usage parsers run concurrently (populating per-cycle caches
+        # used by Phase 2 quota collectors), then SQLite writes land serially.
+        usage_items = [(name, entry) for name, entry in sources.items() if entry.parser]
+        if usage_items:
+            states = {name: get_source_state(conn, name) for name, _ in usage_items}
+            if len(usage_items) == 1:
+                name, entry = usage_items[0]
+                usage_results = {name: self._collect_one_usage(cycle_ts, name, entry, states[name])}
+            else:
+                with ThreadPoolExecutor(max_workers=len(usage_items)) as pool:
+                    futures = {
+                        name: pool.submit(self._collect_one_usage, cycle_ts, name, entry, states[name])
+                        for name, entry in usage_items
+                    }
+                    usage_results = {name: fut.result() for name, fut in futures.items()}
+            for name, _ in usage_items:
+                self._persist_usage_result(conn, cycle_ts, name, *usage_results[name])
+
+        # Phase 2: quota collectors run concurrently after usage caches warm.
+        quota_items = [(name, entry.quota_collector) for name, entry in sources.items() if entry.quota_collector]
+        if quota_items:
+            if len(quota_items) == 1:
+                name, collector = quota_items[0]
+                quota_results = {name: self._collect_one_quota(cycle_ts, name, collector)}
+            else:
+                with ThreadPoolExecutor(max_workers=len(quota_items)) as pool:
+                    futures = {
+                        name: pool.submit(self._collect_one_quota, cycle_ts, name, collector)
+                        for name, collector in quota_items
+                    }
+                    quota_results = {name: fut.result() for name, fut in futures.items()}
+            for name, _ in quota_items:
+                self._persist_quota_result(conn, cycle_ts, name, *quota_results[name])
 
         # Keep the 'Unattributed' series continuous for any source that already
         # carries one. Totals are derived as deltas, so a row that appears on
         # some cycles and not others produces a phantom spike where it appears
-        # and a clamped drop where it vanishes. Sources without the series are
-        # untouched — this never introduces it, only maintains it, which is why
-        # enabling it required the one-time history backfill first.
+        # and a clamped drop where it vanishes.
         try:
-            from integrity import (backfill_unattributed,
-                                   sources_with_attribution_series)
+            from integrity import backfill_unattributed, sources_with_attribution_series
             existing = sources_with_attribution_series(conn)
             if existing:
                 backfill_unattributed(conn, sources=existing, cycle_ts=cycle_ts)
@@ -145,106 +179,99 @@ class Poller:
                 logger.exception("poll cycle failed")
             finally:
                 conn.close()
-            self._stop.wait(self.cfg.poll_interval)
+            if not self._stop.is_set():
+                warm_caches(self.cfg.db_path)
+            interval = max(1, self.cfg.poll_interval)
+            now = time.time()
+            next_boundary = ((int(now) // interval) + 1) * interval
+            self._stop.wait(max(1.0, next_boundary - now))
 
-    def _poll_usage(self, conn, cycle_ts, source, entry):
+    def _collect_one_usage(self, cycle_ts, source, entry, state):
         start = time.time()
         try:
-            state = get_source_state(conn, source)
             parser = entry.parser()
             if hasattr(parser, 'state'):
                 parser.state = state
-            result = parser.parse()
-            res_state = getattr(result, 'state', None)
-            if isinstance(res_state, dict):
-                set_source_state(conn, source, res_state)
-            if result and (result.sessions or result.messages):
-                record_observation(conn, source, cycle_ts, result)
-                record_status(conn, source, 'usage', cycle_ts, True, None,
-                              (time.time() - start) * 1000)
-            else:
-                record_status(conn, source, 'usage', cycle_ts, False,
-                              'empty result', (time.time() - start) * 1000)
+            return True, parser.parse(), (time.time() - start) * 1000
         except Exception as e:
-            logger.exception("usage poll failed", extra={'source': source, 'kind': 'usage',
-                             'cycle_ts': cycle_ts, 'duration_ms': (time.time() - start) * 1000})
-            record_status(conn, source, 'usage', cycle_ts, False, type(e).__name__,
-                          (time.time() - start) * 1000)
+            dur = (time.time() - start) * 1000
+            logger.exception("usage poll failed", extra={
+                'source': source, 'kind': 'usage', 'cycle_ts': cycle_ts, 'duration_ms': dur,
+            })
+            return False, type(e).__name__, dur
 
-    def _poll_quota_source(self, conn, cycle_ts, source, collector):
-        """Collect one source's quota for this cycle.
+    def _persist_usage_result(self, conn, cycle_ts, source, ok_call, payload, duration_ms):
+        if not ok_call:
+            record_status(conn, source, 'usage', cycle_ts, False, payload, duration_ms)
+            return
+        res_state = getattr(payload, 'state', None)
+        if isinstance(res_state, dict):
+            set_source_state(conn, source, res_state)
+        if payload and (payload.sessions or payload.messages):
+            record_observation(conn, source, cycle_ts, payload, duration_ms=duration_ms)
+        else:
+            record_status(conn, source, 'usage', cycle_ts, False, 'empty result', duration_ms)
 
-        A source that reports `quota_error` succeeded partially: something
-        (usually the plan) is still worth storing, but the quota read failed.
-        """
+    def _poll_usage(self, conn, cycle_ts, source, entry):
+        state = get_source_state(conn, source)
+        self._persist_usage_result(conn, cycle_ts, source, *self._collect_one_usage(cycle_ts, source, entry, state))
+
+    def _collect_one_quota(self, cycle_ts, source, collector):
         start = time.time()
         try:
-            quota = collector()
-            # A collector may succeed partially: the plan is readable but the
-            # quota read itself failed. That is reported as `quota_error`, so
-            # the plan can still be persisted while the cycle is recorded as a
-            # quota failure rather than a false success.
-            partial_error = quota.get('quota_error') if isinstance(quota, dict) else None
-            category = quota.get('error_category') if isinstance(quota, dict) else None
-            if quota and 'error' not in quota:
-                entry = get_source(source)
-                normalized = entry.quota_normalizer(quota) if (entry and entry.quota_normalizer) else quota
-                record_quota(conn, source, cycle_ts, normalized)
-                if partial_error:
-                    fail_count = self._quota_fail_counts.get(source, 0) + 1
-                    self._quota_fail_counts[source] = fail_count
-                    # Some sources are legitimately absent much of the time --
-                    # Antigravity is a desktop editor, not a service, so its
-                    # local RPC is gone whenever the app is closed. Warning
-                    # about that every cycle trains the reader to ignore the
-                    # log; it is reported at info level instead. The status row
-                    # still records the failure either way.
-                    if category in _EXPECTED_UNAVAILABLE:
-                        logger.info("quota unavailable: %s", partial_error,
-                                    extra={'source': source, 'kind': 'quota',
-                                           'cycle_ts': cycle_ts, 'error_category': category})
-                    else:
-                        logger.warning("quota poll degraded: %s", partial_error,
-                                       extra={'source': source, 'kind': 'quota',
-                                              'cycle_ts': cycle_ts, 'error_category': category})
-                    # record_quota writes an ok=1 status row at the data layer;
-                    # overwrite it so the degraded cycle is not logged as clean.
-                    record_status(conn, source, 'quota', cycle_ts, False,
-                                  category or 'fetch failed',
-                                  (time.time() - start) * 1000)
-                    return
-            else:
-                raw_error = quota.get('error', 'empty result') if quota else 'empty result'
-                fail_count = self._quota_fail_counts.get(source, 0) + 1
-                self._quota_fail_counts[source] = fail_count
-                _TRANSIENT_THRESHOLD = 2
-                if fail_count <= _TRANSIENT_THRESHOLD:
-                    logger.info(
-                        "quota poll for source=%s not yet available (attempt %d/%d): %s",
-                        source, fail_count, _TRANSIENT_THRESHOLD, raw_error,
-                    )
-                else:
-                    logger.warning("quota poll failed: %s", raw_error,
-                                   extra={'source': source, 'kind': 'quota', 'cycle_ts': cycle_ts})
-                # Prefer the collector's own safe failure category over the
-                # blanket 'fetch failed', which says nothing diagnosable.
-                if category:
-                    status_error = category
-                elif raw_error == 'empty result':
-                    status_error = raw_error
-                else:
-                    status_error = 'fetch failed'
-                record_status(conn, source, 'quota', cycle_ts, False, status_error,
-                              (time.time() - start) * 1000)
-                return
-            self._quota_fail_counts[source] = 0
-            record_status(conn, source, 'quota', cycle_ts, True, None,
-                          (time.time() - start) * 1000)
+            return True, collector(), (time.time() - start) * 1000
         except Exception as e:
-            logger.exception("quota poll failed", extra={'source': source, 'kind': 'quota',
-                             'cycle_ts': cycle_ts, 'duration_ms': (time.time() - start) * 1000})
-            record_status(conn, source, 'quota', cycle_ts, False, type(e).__name__,
-                          (time.time() - start) * 1000)
+            dur = (time.time() - start) * 1000
+            logger.exception("quota poll failed", extra={
+                'source': source, 'kind': 'quota', 'cycle_ts': cycle_ts, 'duration_ms': dur,
+            })
+            return False, type(e).__name__, dur
+
+    def _persist_quota_result(self, conn, cycle_ts, source, ok_call, payload, duration_ms):
+        if not ok_call:
+            record_status(conn, source, 'quota', cycle_ts, False, payload, duration_ms)
+            return
+        quota = payload
+        partial_error = quota.get('quota_error') if isinstance(quota, dict) else None
+        category = quota.get('error_category') if isinstance(quota, dict) else None
+        if quota and 'error' not in quota:
+            entry = get_source(source)
+            normalized = entry.quota_normalizer(quota) if (entry and entry.quota_normalizer) else quota
+            if partial_error:
+                self._quota_fail_counts[source] = self._quota_fail_counts.get(source, 0) + 1
+                if category in _EXPECTED_UNAVAILABLE:
+                    logger.info("quota unavailable: %s", partial_error,
+                                extra={'source': source, 'kind': 'quota',
+                                       'cycle_ts': cycle_ts, 'error_category': category})
+                else:
+                    logger.warning("quota poll degraded: %s", partial_error,
+                                   extra={'source': source, 'kind': 'quota',
+                                          'cycle_ts': cycle_ts, 'error_category': category})
+                record_quota(conn, source, cycle_ts, normalized, ok=False,
+                             error=category or 'fetch failed', duration_ms=duration_ms)
+            else:
+                self._quota_fail_counts[source] = 0
+                record_quota(conn, source, cycle_ts, normalized, ok=True,
+                             error=None, duration_ms=duration_ms)
+            return
+
+        raw_error = quota.get('error', 'empty result') if quota else 'empty result'
+        fail_count = self._quota_fail_counts.get(source, 0) + 1
+        self._quota_fail_counts[source] = fail_count
+        _TRANSIENT_THRESHOLD = 2
+        if fail_count <= _TRANSIENT_THRESHOLD:
+            logger.info(
+                "quota poll for source=%s not yet available (attempt %d/%d): %s",
+                source, fail_count, _TRANSIENT_THRESHOLD, raw_error,
+            )
+        else:
+            logger.warning("quota poll failed: %s", raw_error,
+                           extra={'source': source, 'kind': 'quota', 'cycle_ts': cycle_ts})
+        status_error = category or ('empty result' if raw_error == 'empty result' else 'fetch failed')
+        record_status(conn, source, 'quota', cycle_ts, False, status_error, duration_ms)
+
+    def _poll_quota_source(self, conn, cycle_ts, source, collector):
+        self._persist_quota_result(conn, cycle_ts, source, *self._collect_one_quota(cycle_ts, source, collector))
 
     def _collect_agy_quota(self):
         from quota_parser import fetch_agy_quota
@@ -252,7 +279,8 @@ class Poller:
 
     def _collect_opencode_cost(self):
         from opencode_quota import fetch_opencode_cost
-        return fetch_opencode_cost()
+        return fetch_opencode_cost(subprocess_timeout=self.cfg.subprocess_timeout,
+                                   opencode_bin=self.cfg.opencode_bin)
 
     def _collect_codex_quota(self):
         from codex_quota import fetch_codex_quota
@@ -261,4 +289,4 @@ class Poller:
 
     def _collect_claude_quota(self):
         from claude_quota import fetch_claude_quota
-        return fetch_claude_quota()
+        return fetch_claude_quota(network_timeout=self.cfg.network_timeout)

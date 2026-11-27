@@ -87,6 +87,9 @@ def setup_mock_agy_quota():
             'weekly_limit': {'used': 50.0, 'total': 100.0, 'remaining_pct': 50.0, 'refreshes_in': 100000},
             'five_hour_limit': {'used': 0.0, 'total': 100.0, 'remaining_pct': 100.0, 'refreshes_in': 18000},
         },
+        'argon_models': {
+            'weekly_limit': {'used': 77.0, 'total': 100.0, 'remaining_pct': 23.0, 'refreshes_in': 250000},
+        },
     })
     conn.close()
     print(f"  AGY quota snapshot seeded in {dbmod.default_db_path()}")
@@ -94,8 +97,40 @@ def setup_mock_agy_quota():
 
 def setup_mock_codex():
     """Create Codex state DB, logs DB, and auth.json with JWT."""
+    import time
     codex_dir = os.path.expanduser('~/.codex')
     os.makedirs(codex_dir, exist_ok=True)
+    sessions_dir = os.path.join(codex_dir, 'sessions')
+    os.makedirs(sessions_dir, exist_ok=True)
+    now_ts = int(time.time())
+
+    rollout_path = os.path.join(sessions_dir, 'ci_rollout.jsonl')
+    with open(rollout_path, 'w') as rf:
+        rf.write(json.dumps({
+            "type": "turn_context",
+            "payload": {"model": "gpt-4o"},
+        }) + '\n')
+        rf.write(json.dumps({
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {
+                        "input_tokens": 38000,
+                        "cached_input_tokens": 4000,
+                        "output_tokens": 6000,
+                    }
+                },
+                "rate_limits": {
+                    "plan_type": "chatgptplusplan",
+                    "primary": {
+                        "used_percent": 42.5,
+                        "window_minutes": 60,
+                        "reset_at": now_ts + 1800,
+                    },
+                },
+            },
+        }) + '\n')
 
     state_db = os.path.join(codex_dir, 'state_5.sqlite')
     if os.path.exists(state_db):
@@ -104,9 +139,18 @@ def setup_mock_codex():
         except OSError:
             pass
     conn = sqlite3.connect(state_db)
-    conn.execute('CREATE TABLE IF NOT EXISTS threads (id INTEGER, model TEXT, tokens_used INTEGER)')
-    conn.execute('INSERT INTO threads (id, model, tokens_used) VALUES (?, ?, ?)', (1, 'gpt-4o', 38000))
-    conn.execute('INSERT INTO threads (id, model, tokens_used) VALUES (?, ?, ?)', (2, 'o3-mini', 11000))
+    conn.execute(
+        'CREATE TABLE IF NOT EXISTS threads '
+        '(id INTEGER, model TEXT, tokens_used INTEGER, rollout_path TEXT, updated_at INTEGER)'
+    )
+    conn.execute(
+        'INSERT INTO threads (id, model, tokens_used, rollout_path, updated_at) VALUES (?, ?, ?, ?, ?)',
+        (1, 'gpt-4o', 38000, rollout_path, now_ts),
+    )
+    conn.execute(
+        'INSERT INTO threads (id, model, tokens_used, rollout_path, updated_at) VALUES (?, ?, ?, ?, ?)',
+        (2, 'o3-mini', 11000, None, now_ts - 60),
+    )
     conn.commit()
     conn.close()
     print(f"  Codex state DB at {state_db}")
@@ -127,7 +171,7 @@ def setup_mock_codex():
                 "used_percent": 42.5,
                 "window_minutes": 60,
                 "reset_after_seconds": 1800,
-                "reset_at": int(__import__('time').time()) + 1800,
+                "reset_at": now_ts + 1800,
             },
             "limit_reached": False,
             "allowed": True,

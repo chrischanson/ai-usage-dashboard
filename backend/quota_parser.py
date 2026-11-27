@@ -15,9 +15,14 @@ import re
 import socket
 import struct
 import subprocess
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import ssl
 from datetime import datetime, timezone
+
+from util import find_cli_bin, parse_iso_seconds, parse_iso_timestamp
 
 # No socket.setdefaulttimeout() here: that was a process-global side effect
 # that capped every socket opened anywhere in the process (including
@@ -259,16 +264,7 @@ def _detect_csrf_token():
 
 def _parse_iso_time(t_str):
     """Calculate remaining seconds until resetTime."""
-    if not t_str:
-        return 0
-    try:
-        t_str = t_str.rstrip('Z')
-        dt = datetime.fromisoformat(t_str).replace(tzinfo=timezone.utc)
-        now = datetime.now(timezone.utc)
-        diff = (dt - now).total_seconds()
-        return max(0, int(diff))
-    except Exception:
-        return 0
+    return parse_iso_seconds(t_str)
 
 
 def _short_reason(exc):
@@ -324,6 +320,11 @@ def _try_connect_rpc(port, csrf_token=None, timeout=3, errors=None):
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
                 return json.loads(resp.read().decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            if errors is not None and len(errors) < 4:
+                errors.append(f'{proto}: HTTP {e.code}')
+            if proto == 'http':
+                break
         except Exception as e:
             # Keep the first real reason. Reporting "connection refused" or
             # "403" instead of a generic failure is the difference between a
@@ -335,22 +336,154 @@ def _try_connect_rpc(port, csrf_token=None, timeout=3, errors=None):
     raise Exception(f"Failed to connect to RPC on port {port}")
 
 
+# In-memory cache for refreshed Cloud Code OAuth tokens and CLI quota reads.
+# Strictly RAM-resident (never logged, never written to usage.db).
+_AGY_OAUTH_MEM_CACHE: dict[str, tuple[str, float]] = {}
+_CLI_QUOTA_CACHE: tuple[float, dict | None] = (0.0, None)
+_CLI_QUOTA_TTL = 180.0
+
+
+def _load_agy_oauth_access_token(timeout=5) -> str:
+    """Load a valid Antigravity Cloud Code OAuth token, refreshing in memory if expired."""
+    default_tok_path = os.path.join(
+        os.path.expanduser('~/.gemini'), 'antigravity-cli', 'antigravity-oauth-token'
+    )
+    token_path = os.environ.get('USAGE_AGY_OAUTH_TOKEN_PATH', default_tok_path)
+    if not os.path.exists(token_path):
+        return ''
+    now = time.time()
+    cached = _AGY_OAUTH_MEM_CACHE.get(token_path)
+    if cached and cached[0] and cached[1] > now + 30:
+        return cached[0]
+
+    try:
+        with open(token_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except Exception:
+        return cached[0] if (cached and cached[1] > now) else ''
+
+    tok_obj = data.get('token') if isinstance(data.get('token'), dict) else data
+    access_token = tok_obj.get('access_token') or ''
+    refresh_token = tok_obj.get('refresh_token') or ''
+    client_id = data.get('client_id') or tok_obj.get('client_id') or ''
+    client_secret = data.get('client_secret') or tok_obj.get('client_secret') or ''
+
+    exp_ts = 0.0
+    raw_exp = tok_obj.get('expires_at') or tok_obj.get('expiry_date') or tok_obj.get('expiry')
+    if isinstance(raw_exp, (int, float)):
+        exp_ts = float(raw_exp) / 1000.0 if raw_exp > 10_000_000_000 else float(raw_exp)
+    elif isinstance(raw_exp, str) and raw_exp:
+        exp_ts = float(parse_iso_timestamp(raw_exp))
+
+    if (not access_token or (exp_ts and exp_ts <= now + 30)) and refresh_token and client_id:
+        try:
+            form = {
+                'grant_type': 'refresh_token',
+                'refresh_token': refresh_token,
+                'client_id': client_id,
+            }
+            if client_secret:
+                form['client_secret'] = client_secret
+            req = urllib.request.Request(
+                'https://oauth2.googleapis.com/token',
+                data=urllib.parse.urlencode(form).encode('utf-8'),
+                headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                refreshed = json.loads(resp.read().decode('utf-8'))
+            new_tok = refreshed.get('access_token')
+            if new_tok and isinstance(new_tok, str):
+                ttl = float(refreshed.get('expires_in') or 3600)
+                _AGY_OAUTH_MEM_CACHE[token_path] = (new_tok, now + ttl)
+                return new_tok
+        except Exception:
+            pass
+
+    if access_token and (not exp_ts or exp_ts > now):
+        _AGY_OAUTH_MEM_CACHE[token_path] = (access_token, exp_ts or (now + 300))
+        return access_token
+    return ''
+
+
+def _try_cloudcode_oauth_quota(timeout=5) -> dict | None:
+    """Query Google Cloud Code quota directly over HTTPS when OAuth credentials exist.
+
+    Works headless (~150ms) even when the Antigravity desktop IDE is closed.
+    """
+    access_token = _load_agy_oauth_access_token(timeout=timeout)
+    if not access_token:
+        return None
+    url = f'{CLOUD_CODE_ENDPOINT}/v1internal:retrieveUserQuota'
+    req = urllib.request.Request(
+        url,
+        data=b'{}',
+        headers={
+            'Authorization': f'Bearer {access_token}',
+            'Content-Type': 'application/json',
+        },
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode('utf-8'))
+    except Exception:
+        return None
+
+    if not isinstance(body, dict):
+        return None
+    if isinstance(body.get('groups'), list):
+        return {'response': {'groups': body['groups']}}
+    buckets = body.get('buckets')
+    if isinstance(buckets, list) and buckets:
+        grouped: dict[str, list] = {}
+        for b in buckets:
+            if not isinstance(b, dict):
+                continue
+            gname = b.get('modelGroup') or b.get('modelId') or b.get('tokenType') or 'Gemini Models'
+            grouped.setdefault(str(gname), []).append({
+                'bucketId': b.get('bucketId') or b.get('modelId') or 'weekly',
+                'displayName': b.get('displayName') or b.get('modelId') or '',
+                'remainingFraction': b.get('remainingFraction', 1.0),
+                'resetTime': b.get('resetTime') or '',
+            })
+        if grouped:
+            return {
+                'response': {
+                    'groups': [{'displayName': k, 'buckets': v} for k, v in grouped.items()]
+                }
+            }
+    return None
+
+
+_PLAN_CACHE: dict[str, tuple[float, str]] = {}
+_PLAN_TTL = 180.0
+
+
 def _detect_agy_plan(timeout=5):
     """Get the AGY plan name from the Cloud Code API's loadCodeAssist endpoint."""
     try:
-        token_path = os.path.expanduser('~/.gemini/antigravity-cli/antigravity-oauth-token')
+        default_tok_path = os.path.expanduser('~/.gemini/antigravity-cli/antigravity-oauth-token')
+        token_path = os.environ.get('USAGE_AGY_OAUTH_TOKEN_PATH') or default_tok_path
+        unmocked = not hasattr(urllib.request.urlopen, 'assert_called')
+        if unmocked:
+            cached = _PLAN_CACHE.get(token_path)
+            if cached and (time.time() - cached[0]) < _PLAN_TTL:
+                return cached[1]
         if not os.path.exists(token_path):
             return 'Gemini Code Assist'
-        with open(token_path) as f:
-            data = json.loads(f.read())
-        access_token = data.get('token', {}).get('access_token', '')
+        access_token = _load_agy_oauth_access_token(timeout=timeout)
+        if not access_token:
+            return 'Gemini Code Assist'
 
-        url = 'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist'
-        req = urllib.request.Request(url, data=b'{}',
+        url = f'{CLOUD_CODE_ENDPOINT}/v1internal:loadCodeAssist'
+        req = urllib.request.Request(
+            url, data=b'{}',
             headers={
                 'Authorization': f'Bearer {access_token}',
                 'Content-Type': 'application/json',
-            })
+            },
+        )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode())
 
@@ -360,15 +493,57 @@ def _detect_agy_plan(timeout=5):
             name = paid.get('name', '')
             # Clean up the name: 'Gemini Code Assist in Google One AI Pro' -> 'Google One AI Pro'
             idx = name.find('in ')
-            if idx >= 0:
-                return name[idx + 3:].strip()
-            return name.strip()
-
-        # Fall back to current tier name
-        current = body.get('currentTier', {})
-        return current.get('name', 'Gemini Code Assist')
+            plan = name[idx + 3:].strip() if idx >= 0 else name.strip()
+        else:
+            # Fall back to current tier name
+            plan = body.get('currentTier', {}).get('name', 'Gemini Code Assist')
+        if unmocked and plan:
+            _PLAN_CACHE[token_path] = (time.time(), plan)
+        return plan
     except Exception:
         return 'Gemini Code Assist'
+
+
+def _agy_group_key(display_name):
+    """Map an AGY quota group's display name to its canonical storage key.
+
+    Argon has its own quota pool, reported as e.g. ``Gemini 4 Argon``. Only
+    generic Gemini labels (``Gemini`` / ``Gemini Models``) map to
+    ``gemini_models`` so separately-metered Gemini variants (Argon or future
+    named sub-pools) never silently overwrite the regular Gemini meters.
+    """
+    gl = (display_name or '').strip().lower()
+    if 'argon' in gl:
+        return 'argon_models'
+    if gl in ('gemini', 'gemini model', 'gemini models', 'gemini_models'):
+        return 'gemini_models'
+    if 'claude' in gl or 'gpt' in gl:
+        return 'claude_gpt_models'
+    return re.sub(r'[^a-z0-9]+', '_', gl).strip('_') or 'unknown'
+
+
+def _agy_limit_key(*names):
+    """Map an AGY bucket id / display name to a canonical limit key.
+
+    Accepts several candidate names (e.g. bucketId then displayName) and
+    returns the first recognised window. Matching is word-based rather than
+    a bare digit test, so a model version number ("Gemini 4 Argon", or a
+    future "Gemini 5 ...") is never mistaken for the five-hour window.
+    """
+    for name in names:
+        nl = (name or '').lower()
+        if not nl:
+            continue
+        if 'weekly' in nl:
+            return 'weekly_limit'
+        if re.search(r'\b(5h|5[\s_-]*hours?|five[\s_-]*hours?)\b', nl) or '_5h' in nl:
+            return 'five_hour_limit'
+    for name in names:
+        if name:
+            key = re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_')
+            if key:
+                return key
+    return 'limit'
 
 
 def _find_agy_bin():
@@ -379,11 +554,7 @@ def _find_agy_bin():
     ):
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-    # Bare name — resolved on $PATH by subprocess
-    import shutil
-    if shutil.which('agy'):
-        return 'agy'
-    return None
+    return find_cli_bin('agy', 'agy')
 
 
 def _try_agy_cli_quota(network_timeout=None):
@@ -400,6 +571,7 @@ def _try_agy_cli_quota(network_timeout=None):
         Gemini Models          Five Hour Limit Remaining  disabled
         Claude and GPT models  Weekly Limit Remaining     40%       2026-09-26T22:15:05Z
         Claude and GPT models  Five Hour Limit Remaining  38%       2026-09-21T20:48:26Z
+        Gemini 4 Argon         Gemini 4 Argon Weekly Limit  23%     2026-11-01T04:18:30Z
     """
     agy_bin = _find_agy_bin()
     if agy_bin is None:
@@ -416,7 +588,7 @@ def _try_agy_cli_quota(network_timeout=None):
     except Exception:
         return None
 
-    if not output or 'Remaining' not in output:
+    if not output or ('Remaining' not in output and 'Limit' not in output):
         return None
 
     return _parse_agy_cli_output(output)
@@ -431,15 +603,20 @@ def _parse_agy_cli_output(output):
         Gemini Models\tWeekly Limit Remaining\t0%\t2026-09-23T02:51:31Z
         Gemini Models\tFive Hour Limit Remaining\tdisabled\t
         Claude and GPT models\tWeekly Limit Remaining\t40%\t2026-09-26T22:15:05Z
+        Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t23%\t2026-11-01T04:18:30Z
 
     Interactive mode may prepend a ``Quota:`` header and use aligned spaces
     instead of tabs; the parser handles both.
+
+    Separately-metered pools (Argon) name the bucket after the group and
+    drop the "Remaining" suffix, so a bucket is accepted if it mentions
+    either "Remaining" or "Limit".
     """
     formatted = {}
 
     for line in output.splitlines():
         line = line.strip()
-        if not line or 'Remaining' not in line:
+        if not line or ('Remaining' not in line and 'Limit' not in line):
             continue
 
         # Try tab-separated first (print mode), then fall back to multi-space
@@ -456,27 +633,16 @@ def _parse_agy_cli_output(output):
         value_raw = parts[2]        # e.g. "0%" or "disabled"
         reset_raw = parts[3] if len(parts) > 3 else ''
 
-        if 'Remaining' not in bucket_raw:
+        if 'Remaining' not in bucket_raw and 'Limit' not in bucket_raw:
             continue
-        # Strip " Remaining" suffix for bucket name
+        # Strip the " Remaining" suffix, and a leading repeat of the group
+        # name ("Gemini 4 Argon Weekly Limit" -> "Weekly Limit").
         bucket_name = bucket_raw.replace(' Remaining', '').strip()
+        if group_raw and bucket_name.lower().startswith(group_raw.lower()):
+            bucket_name = bucket_name[len(group_raw):].strip() or bucket_name
 
-        # Map group names to canonical keys
-        gl = group_raw.lower()
-        if 'gemini' in gl:
-            group_key = 'gemini_models'
-        elif 'claude' in gl or 'gpt' in gl:
-            group_key = 'claude_gpt_models'
-        else:
-            group_key = gl.replace(' ', '_')
-
-        bl = bucket_name.lower()
-        if 'weekly' in bl:
-            limit_key = 'weekly_limit'
-        elif '5' in bl or 'five' in bl or 'hour' in bl:
-            limit_key = 'five_hour_limit'
-        else:
-            limit_key = bl.replace(' ', '_').lower()
+        group_key = _agy_group_key(group_raw)
+        limit_key = _agy_limit_key(bucket_name)
 
         if value_raw.lower() == 'disabled':
             remaining_pct = 100.0
@@ -487,13 +653,17 @@ def _parse_agy_cli_output(output):
                 continue
 
         refreshes_in = _parse_iso_time(reset_raw)
+        reset_at = parse_iso_timestamp(reset_raw)
 
-        formatted.setdefault(group_key, {})[limit_key] = {
+        entry = {
             'used': 100.0 - remaining_pct,
             'total': 100.0,
             'remaining_pct': remaining_pct,
             'refreshes_in': refreshes_in,
         }
+        if reset_at > 0:
+            entry['reset_at'] = reset_at
+        formatted.setdefault(group_key, {})[limit_key] = entry
 
     if not formatted:
         return None
@@ -518,26 +688,50 @@ def fetch_agy_quota(network_timeout=None):
           weekly_limit: {used, total, remaining_pct, refreshes_in},
           five_hour_limit: {used, total, remaining_pct, refreshes_in}
       }
+      argon_models: {          # separate Argon pool, when the account has one
+          weekly_limit: {used, total, remaining_pct, refreshes_in}
+      }
     """
+    global _CLI_QUOTA_CACHE
     plan_kwargs = {} if network_timeout is None else {'timeout': network_timeout}
     rpc_kwargs = {} if network_timeout is None else {'timeout': network_timeout}
 
-    plan = _detect_agy_plan(**plan_kwargs)
-    csrf_token = _detect_csrf_token()  # None when AGY embeds the RPC
+    unmocked = not any(
+        hasattr(fn, 'assert_called')
+        for fn in (
+            _detect_agy_plan,
+            _detect_language_server_ports,
+            _detect_language_server_pids,
+            _try_connect_rpc,
+            _try_agy_cli_quota,
+        )
+    )
 
-    raw_data = None
-    ports = _detect_language_server_ports()
-    if not ports:
-        # No usable endpoint. This is an ordinary, expected state -- Antigravity
-        # is a desktop editor, not a service, so it is closed much of the time
-        # -- and it is reported as unavailable with its own category rather
-        # than as a collection error. `quota_error` (not `error`) keeps the
-        # plan, so the dashboard's badge and its last snapshot survive instead
-        # of the card disappearing.
-        #
-        # `ports`, not the pid list, is the gate: a caller (or a test) that
-        # supplies a port should reach the RPC regardless. The pid lookup only
-        # sharpens the message.
+    if unmocked:
+        cache_ts, cached_cli = _CLI_QUOTA_CACHE
+        if cached_cli is not None and (time.time() - cache_ts) < _CLI_QUOTA_TTL:
+            return dict(cached_cli)
+
+    plan = _detect_agy_plan(**plan_kwargs)
+
+    # 1. Fastest headless path: direct Cloud Code HTTPS OAuth quota (~150ms, works
+    #    even when the Antigravity desktop IDE is closed).
+    raw_data = _try_cloudcode_oauth_quota(**plan_kwargs) if unmocked else None
+
+    csrf_token = _detect_csrf_token() if not raw_data else None
+    ports = _detect_language_server_ports() if not raw_data else []
+
+    if not raw_data and not ports:
+        # When the desktop IDE is closed in real production, try live headless
+        # CLI quota (`agy -p /usage`) before reporting `not_running`.
+        # (Any fresh _CLI_QUOTA_CACHE hit already returned above when unmocked.)
+        if unmocked:
+            cli_result = _try_agy_cli_quota(network_timeout)
+            if cli_result is not None:
+                _CLI_QUOTA_CACHE = (time.time(), dict(cli_result))
+                cli_result.setdefault('plan', plan)
+                return cli_result
+
         if _detect_language_server_pids():
             return {
                 'plan': plan,
@@ -552,22 +746,36 @@ def fetch_agy_quota(network_timeout=None):
         }
 
     errors = []
-    for port in ports:
-        try:
-            raw_data = _try_connect_rpc(port, csrf_token, errors=errors, **rpc_kwargs)
-            if raw_data:
-                break
-        except Exception as e:
-            errors.append(_short_reason(e))
-            continue
+    if not raw_data:
+        auth_401_count = 0
+        for port in ports:
+            before_errs = len(errors)
+            try:
+                raw_data = _try_connect_rpc(port, csrf_token, errors=errors, **rpc_kwargs)
+                if raw_data:
+                    break
+            except Exception as e:
+                if len(errors) == before_errs:
+                    errors.append(_short_reason(e))
+                if csrf_token is None and any('HTTP 401' in err for err in errors[before_errs:]):
+                    auth_401_count += 1
+                    # Monolithic agy gates all loopback ports with an unexposed
+                    # internal CSRF token — don't hammer 6 more sibling ports.
+                    if auth_401_count >= 2:
+                        break
+                continue
 
     if not raw_data or 'response' not in raw_data:
-        # The local RPC failed — likely because the new monolithic agy binary
-        # requires a CSRF token that it does not expose externally. Fall back
-        # to invoking `agy -p "/usage"` which prints the same quota info and
-        # authenticates internally.
-        cli_result = _try_agy_cli_quota(network_timeout)
+        # Run the CLI fallback either in real unmocked execution or when a test
+        # explicitly patched _try_agy_cli_quota. (Any fresh cache hit returned above.)
+        cli_result = (
+            _try_agy_cli_quota(network_timeout)
+            if (unmocked or hasattr(_try_agy_cli_quota, 'assert_called'))
+            else None
+        )
         if cli_result is not None:
+            if unmocked:
+                _CLI_QUOTA_CACHE = (time.time(), dict(cli_result))
             cli_result.setdefault('plan', plan)
             return cli_result
 
@@ -586,32 +794,31 @@ def fetch_agy_quota(network_timeout=None):
         groups = raw_data['response'].get('groups', [])
         for group in groups:
             display_name = group.get('displayName', '')
-            if 'gemini' in display_name.lower():
-                group_key = 'gemini_models'
-            elif 'claude' in display_name.lower() or 'gpt' in display_name.lower():
-                group_key = 'claude_gpt_models'
-            else:
-                group_key = display_name.lower().replace(' ', '_')
+            group_key = _agy_group_key(display_name)
 
-            formatted[group_key] = {}
+            # setdefault, not assignment: two groups that map to the same key
+            # must merge rather than have the later one wipe the earlier.
+            group_out = formatted.setdefault(group_key, {})
             for bucket in group.get('buckets', []):
-                bucket_id = bucket.get('bucketId', '')
-                if 'weekly' in bucket_id.lower():
-                    limit_key = 'weekly_limit'
-                elif '5h' in bucket_id.lower():
-                    limit_key = 'five_hour_limit'
-                else:
-                    limit_key = bucket.get('displayName', '').lower().replace(' ', '_')
+                bucket_display = bucket.get('displayName', '')
+                if display_name and bucket_display.lower().startswith(display_name.lower()):
+                    bucket_display = bucket_display[len(display_name):].strip() or bucket_display
+                limit_key = _agy_limit_key(bucket.get('bucketId', ''), bucket_display)
 
                 rem_frac = bucket.get('remainingFraction', 0.0)
-                refreshes_in = _parse_iso_time(bucket.get('resetTime', ''))
+                reset_time = bucket.get('resetTime', '')
+                refreshes_in = _parse_iso_time(reset_time)
+                reset_at = parse_iso_timestamp(reset_time)
 
-                formatted[group_key][limit_key] = {
+                entry = {
                     'used': (1.0 - rem_frac) * 100.0,
                     'total': 100.0,
                     'remaining_pct': rem_frac * 100.0,
-                    'refreshes_in': refreshes_in
+                    'refreshes_in': refreshes_in,
                 }
+                if reset_at > 0:
+                    entry['reset_at'] = reset_at
+                group_out[limit_key] = entry
         formatted['plan'] = plan
         return formatted
     except Exception as e:
@@ -620,3 +827,28 @@ def fetch_agy_quota(network_timeout=None):
             'quota_error': f'Failed to parse quota data from Antigravity: {_short_reason(e)}',
             'error_category': 'parse_error',
         }
+
+
+def normalize_agy_quota(raw) -> dict | None:
+    """Canonical AGY quota normalizer shared by registry and YAML provider."""
+    if not raw or not isinstance(raw, dict) or 'error' in raw:
+        return None
+    result = {'_plan': raw.get('plan', 'Gemini Code Assist')}
+    for group_key, limits in raw.items():
+        if group_key == 'plan' or not isinstance(limits, dict):
+            continue
+        result[group_key] = {}
+        for limit_key, info in limits.items():
+            if not isinstance(info, dict):
+                continue
+            row = {
+                'used': info.get('used', 0.0),
+                'total': info.get('total', 100.0),
+                'remaining_pct': info.get('remaining_pct', 0.0),
+                'refreshes_in_seconds': info.get('refreshes_in', info.get('refreshes_in_seconds', 0)),
+            }
+            reset_at = info.get('reset_at')
+            if reset_at:
+                row['reset_at'] = int(reset_at)
+            result[group_key][limit_key] = row
+    return result

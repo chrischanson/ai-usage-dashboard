@@ -1,45 +1,116 @@
-import { state, HISTORY_STALE_MS, RANGE_LABELS } from './state.js';
-import { formatNum, formatCost } from './format.js';
+import { state, HISTORY_STALE_MS, hasValidHistory } from './state.js';
 import { showError, hideError, setStatus, setRetryHandler } from './ui/banners.js';
 import { showLoadingSkeleton, hideAllSkeletons } from './ui/skeleton.js';
 import { renderOverview } from './ui/kpis.js';
 import { renderModels, renderSortedModels, refreshModels } from './ui/table.js';
-import { fetchLatest, fetchHistory, fetchQuota, fetchIntegrity } from './api.js';
+import { fetchLatest, fetchHistory, fetchWindowSummary, fetchQuota, fetchIntegrity } from './api.js';
 import { computeOverviewFromHistory } from './derive.js';
 import { renderHistoryChart, renderModelChart, charts } from './charts.js';
 import { render as renderCycleStrip } from './ui/strip.js';
 import { ready as sourcesReady, getSources } from './sources.js';
 import { resetCache, TOKENS } from './colors.js';
 
+let refreshSeq = 0;
+let rangeAbort = null;
+
 // Main refresh function - called by various event handlers
 export async function refresh(force = false) {
     if (state.offline) return;
+    if (rangeAbort) {
+        rangeAbort.abort();
+        rangeAbort = null;
+    }
+    const seq = ++refreshSeq;
     hideError();
-    // Step 1: fetch latest observations first so latestObservedCycleTs is known
-    // before firing it off alongside the other concurrent fetches.
-    const latestOk = await fetchLatest();
     const now = Date.now();
-    const needHistory = !state.cachedHistory
-        || !latestOk
-        || state.latestObservedCycleTs == null
-        || state.latestObservedCycleTs !== state.lastHistoryCycleTs
+    const eagerHistory = force
+        || !state.cachedHistory
         || (now - state.lastHistoryFetchTime) > HISTORY_STALE_MS;
-    const pending = [fetchQuota(force), fetchIntegrity()];
-    if (needHistory) pending.push(fetchHistory());
-    await Promise.all(pending);
-    if (needHistory) {
+
+    if (eagerHistory) {
+        // Initial load, tab switch, or manual refresh: fire all independent
+        // endpoints in parallel instead of waiting on a sequential waterfall.
+        const tasks = [
+            fetchLatest(),
+            fetchQuota(force),
+            fetchHistory(),
+            fetchIntegrity(),
+        ];
+        if (state.timeRange !== 'all') {
+            tasks.push(fetchWindowSummary());
+        }
+        await Promise.all(tasks);
+        if (seq !== refreshSeq) return;
         state.lastHistoryCycleTs = state.latestObservedCycleTs;
         state.lastHistoryFetchTime = now;
+    } else {
+        // Background 60s tick: check lightweight /latest first (~1.5 ms) so
+        // history, summary, and integrity are skipped when no new poll landed.
+        const latestOk = await fetchLatest();
+        if (seq !== refreshSeq) return;
+        const needHistory = !latestOk
+            || state.latestObservedCycleTs == null
+            || state.latestObservedCycleTs !== state.lastHistoryCycleTs;
+        const pending = [fetchQuota(false)];
+        if (needHistory) {
+            pending.push(fetchIntegrity(), fetchHistory());
+            if (state.timeRange !== 'all') {
+                pending.push(fetchWindowSummary());
+            }
+        }
+        await Promise.all(pending);
+        if (seq !== refreshSeq) return;
+        if (needHistory) {
+            state.lastHistoryCycleTs = state.latestObservedCycleTs;
+            state.lastHistoryFetchTime = now;
+        }
     }
-    if (state.timeRange !== 'all' && state.cachedHistory) {
-        const overview = computeOverviewFromHistory(state.cachedHistory, state.timeRange);
+
+    if (state.timeRange !== 'all') {
+        const overview = (state.cachedWindowSummary && state.cachedWindowSummary.overview)
+            || (state.cachedHistory ? computeOverviewFromHistory(state.cachedHistory, state.timeRange) : null)
+            || state.cachedLatestOverview;
         if (overview) renderOverview(overview);
     }
     await refreshModels();
+    if (seq !== refreshSeq) return;
     state.lastFetchTime = Date.now();
     renderCycleStrip(state.cachedHistory);
     document.getElementById('last-updated').textContent =
         'updated ' + new Date().toLocaleTimeString();
+    hideAllSkeletons();
+}
+
+async function refreshRange() {
+    if (state.offline) return;
+    if (rangeAbort) rangeAbort.abort();
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    rangeAbort = ctrl;
+    const signal = ctrl ? ctrl.signal : undefined;
+
+    const seq = ++refreshSeq;
+    hideError();
+    const tasks = [fetchHistory(signal)];
+    if (state.timeRange !== 'all') {
+        tasks.push(fetchWindowSummary(signal));
+    } else if (!state.cachedLatestOverview) {
+        tasks.push(fetchLatest(signal));
+    } else {
+        state.cachedWindowSummary = null;
+        renderOverview(state.cachedLatestOverview);
+    }
+    await Promise.all(tasks);
+    if (seq !== refreshSeq || (signal && signal.aborted)) return;
+    state.lastHistoryFetchTime = Date.now();
+    if (state.timeRange !== 'all') {
+        const overview = (state.cachedWindowSummary && state.cachedWindowSummary.overview)
+            || (state.cachedHistory ? computeOverviewFromHistory(state.cachedHistory, state.timeRange) : null)
+            || state.cachedLatestOverview;
+        if (overview) renderOverview(overview);
+    }
+    await refreshModels();
+    if (seq !== refreshSeq || (signal && signal.aborted)) return;
+    renderCycleStrip(state.cachedHistory);
     hideAllSkeletons();
 }
 
@@ -103,6 +174,41 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    // Setup theme switcher (Bright Vivid Light <-> Vivid Midnight Dark)
+    const themeToggleBtn = document.getElementById('theme-toggle');
+    const themeTextEl = document.getElementById('theme-text');
+    function syncThemeUi() {
+        const current = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+        if (themeTextEl) {
+            themeTextEl.textContent = current === 'dark' ? 'Midnight' : 'Light';
+        }
+        if (themeToggleBtn) {
+            themeToggleBtn.setAttribute(
+                'aria-label',
+                current === 'dark' ? 'Switch to Bright Vivid Light theme' : 'Switch to Vivid Midnight Dark theme'
+            );
+        }
+    }
+    syncThemeUi();
+    if (themeToggleBtn) {
+        themeToggleBtn.addEventListener('click', () => {
+            const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+            document.documentElement.dataset.theme = nextTheme;
+            try {
+                localStorage.setItem('dashboard_theme', nextTheme);
+            } catch (e) {
+                console.warn('localStorage is not accessible:', e);
+            }
+            syncThemeUi();
+            resetCache();
+            if (typeof Chart !== 'undefined') {
+                Chart.defaults.color = TOKENS().inkDim;
+            }
+            if (hasValidHistory()) renderHistoryChart(state.cachedHistory);
+            refreshModels();
+        });
+    }
+
     // Setup refresh button
     const refreshBtn = document.getElementById('refresh-btn');
     const refreshText = document.getElementById('refresh-text');
@@ -164,6 +270,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             btn.focus();
             state.currentSource = btn.dataset.source;
             state.cachedHistory = null;
+            state.cachedWindowSummary = null;
             state.cachedLatestOverview = null;
             hideError();
             showLoadingSkeleton();
@@ -203,7 +310,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     console.warn('Failed to save to localStorage:', e);
                 }
                 state.cachedHistory = null;
-                refresh();
+                state.cachedWindowSummary = null;
+                refreshRange();
             }
         });
     });
@@ -214,11 +322,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             state.mode = btn.dataset.mode;
-            const isCombined = state.currentSource === 'combined';
-            const historyValid = isCombined
-                ? (state.cachedHistory && typeof state.cachedHistory === 'object' && !Array.isArray(state.cachedHistory))
-                : Array.isArray(state.cachedHistory);
-            if (historyValid) renderHistoryChart(state.cachedHistory);
+            if (hasValidHistory()) renderHistoryChart(state.cachedHistory);
         });
     });
 
@@ -255,6 +359,23 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     });
     syncAriaSort();
+
+    // --- Models instant filter ---
+    const modelFilterInput = document.getElementById('model-filter');
+    if (modelFilterInput) {
+        modelFilterInput.addEventListener('input', () => {
+            state.modelFilter = modelFilterInput.value;
+            renderSortedModels();
+        });
+        modelFilterInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && modelFilterInput.value) {
+                e.preventDefault();
+                modelFilterInput.value = '';
+                state.modelFilter = '';
+                renderSortedModels();
+            }
+        });
+    }
 
     // --- Initial load + auto-refresh every 60s ---
     if (state.offline) {

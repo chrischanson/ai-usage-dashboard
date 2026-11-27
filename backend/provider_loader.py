@@ -72,34 +72,31 @@ def get_by_dot_path(data: Any, path: str, default: Any = None) -> Any:
         return default
 
 
-def get_numeric(data: Any, path: str, default: int = 0) -> int:
-    """Extract an integer value via dot-path, falling back to *default*."""
+def _coerce_dot_path(data: Any, path: str, cast: Callable, default: Any) -> Any:
     if not path:
         return default
     val = get_by_dot_path(data, path, default)
+    if val is None:
+        return default
     try:
-        return int(val) if val is not None else default
+        return cast(val)
     except (ValueError, TypeError):
         return default
+
+
+def get_numeric(data: Any, path: str, default: int = 0) -> int:
+    """Extract an integer value via dot-path, falling back to *default*."""
+    return _coerce_dot_path(data, path, int, default)
 
 
 def get_float(data: Any, path: str, default: float = 0.0) -> float:
     """Extract a float value via dot-path, falling back to *default*."""
-    if not path:
-        return default
-    val = get_by_dot_path(data, path, default)
-    try:
-        return float(val) if val is not None else default
-    except (ValueError, TypeError):
-        return default
+    return _coerce_dot_path(data, path, float, default)
 
 
 def get_string(data: Any, path: str, default: str = "") -> str:
     """Extract a string value via dot-path, falling back to *default*."""
-    if not path:
-        return default
-    val = get_by_dot_path(data, path, default)
-    return str(val) if val is not None else default
+    return _coerce_dot_path(data, path, str, default)
 
 
 # ---------------------------------------------------------------------------
@@ -194,90 +191,72 @@ def _create_adapter(config: Dict[str, Any], cfg_obj: Any) -> Any:
 # Builder functions
 # ---------------------------------------------------------------------------
 
-def _build_parser_factory(usage_config: Dict[str, Any], cfg_obj: Any) -> Callable:
-    """Build a zero-arg callable that returns a Parser instance."""
-    type_ = usage_config.get("type")
-
-    if type_ == "python_script":
-        module_path = usage_config.get("module")
-        if not module_path:
-            raise ValueError("python_script usage requires 'module' path")
-        create_fn = load_script_parser(module_path)
-
-        def parser_factory():
-            return create_fn()
-        return parser_factory
-    else:
-        mapping = usage_config.get("mapping", {})
-        model_mapping = usage_config.get("model_mapping")
-        models_path = usage_config.get("models_path", ".models")
-
-        def parser_factory():
-            adapter = _create_adapter(usage_config, cfg_obj)
-            return GenericParser(adapter, mapping, model_mapping, models_path)
-        return parser_factory
-
-
-def _quota_collector_kwargs(cfg_obj: Any) -> Dict[str, Any]:
-    """Configuration passed to every script quota collector."""
+def _script_config_kwargs(cfg_obj: Any) -> Dict[str, Any]:
+    """Configuration passed to script parser factories and quota collectors."""
     if cfg_obj is None:
         return {}
     return {
         key: getattr(cfg_obj, key)
-        for key in ('codex_bin', 'network_timeout', 'subprocess_timeout')
+        for key in ('codex_bin', 'opencode_bin', 'network_timeout', 'subprocess_timeout')
         if hasattr(cfg_obj, key)
     }
 
 
+# Keep private alias for backwards compatibility with any direct imports.
+_quota_collector_kwargs = _script_config_kwargs
+
+
+def _require_module(config: Dict[str, Any], section: str) -> str:
+    module_path = config.get("module")
+    if not module_path:
+        raise ValueError(f"python_script {section} requires 'module' path")
+    return module_path
+
+
+def _build_parser_factory(usage_config: Dict[str, Any], cfg_obj: Any) -> Callable:
+    """Build a zero-arg callable that returns a Parser instance."""
+    if usage_config.get("type") == "python_script":
+        create_fn = load_script_parser(_require_module(usage_config, "usage"))
+        return lambda: create_fn(**_script_config_kwargs(cfg_obj))
+    mapping = usage_config.get("mapping", {})
+    model_mapping = usage_config.get("model_mapping")
+    models_path = usage_config.get("models_path", ".models")
+    return lambda: GenericParser(
+        _create_adapter(usage_config, cfg_obj), mapping, model_mapping, models_path
+    )
+
+
 def _build_quota_collector(quota_config: Dict[str, Any], cfg_obj: Any) -> Callable:
     """Build a zero-arg callable that fetches raw quota data."""
-    type_ = quota_config.get("type")
+    if quota_config.get("type") == "python_script":
+        collect_fn = load_script_quota_collector(_require_module(quota_config, "quota"))
+        return lambda: collect_fn(**_quota_collector_kwargs(cfg_obj))
 
-    if type_ == "python_script":
-        module_path = quota_config.get("module")
-        if not module_path:
-            raise ValueError("python_script quota requires 'module' path")
-        collect_fn = load_script_quota_collector(module_path)
-
-        def script_collector():
-            # Script collectors take **kwargs, so configuration reaches them
-            # here rather than each one re-loading config for itself.
-            return collect_fn(**_quota_collector_kwargs(cfg_obj))
-        return script_collector
-    else:
-        def collector():
-            adapter = _create_adapter(quota_config, cfg_obj)
-            try:
-                return adapter.fetch()
-            except Exception as e:
-                return {"error": str(e)}
-        return collector
+    def collector():
+        adapter = _create_adapter(quota_config, cfg_obj)
+        try:
+            return adapter.fetch()
+        except Exception as e:
+            return {"error": str(e)}
+    return collector
 
 
 def _build_quota_normalizer(quota_config: Dict[str, Any]) -> Callable:
     """Build a callable that normalizes raw quota data."""
-    type_ = quota_config.get("type")
+    if quota_config.get("type") == "python_script":
+        return load_script_quota_normalizer(_require_module(quota_config, "quota"))
 
-    if type_ == "python_script":
-        module_path = quota_config.get("module")
-        if not module_path:
-            raise ValueError("python_script quota requires 'module' path")
-        return load_script_quota_normalizer(module_path)
-    else:
-        # For non-script adapters, the normalizer is specified as a module.function path
-        normalizer_path = quota_config.get("normalizer")
-        if normalizer_path:
-            if ".." in normalizer_path:
-                raise ValueError("Invalid normalizer module path")
-            try:
-                import importlib
-                module_name, func_name = normalizer_path.rsplit(".", 1)
-                module = importlib.import_module(module_name)
-                return getattr(module, func_name)
-            except Exception as e:
-                raise ValueError(f"Failed to load normalizer {normalizer_path}: {e}")
-        # Default: pass-through
-        return lambda raw: raw
+    normalizer_path = quota_config.get("normalizer")
+    if normalizer_path:
+        if ".." in normalizer_path:
+            raise ValueError("Invalid normalizer module path")
+        try:
+            import importlib
+            module_name, func_name = normalizer_path.rsplit(".", 1)
+            return getattr(importlib.import_module(module_name), func_name)
+        except Exception as e:
+            raise ValueError(f"Failed to load normalizer {normalizer_path}: {e}")
+    return lambda raw: raw
 
 
 # ---------------------------------------------------------------------------

@@ -19,10 +19,11 @@ def main():
     from source_registry import load_from_providers
     load_from_providers(providers_dir, cfg)
 
+    import time
     conn = connect(cfg.db_path)
     init_schema(conn)
     from integrity import check_integrity
-    report = check_integrity(conn, cfg.poll_interval)
+    report = check_integrity(conn, cfg.poll_interval, since_cycle=int(time.time()) - 7 * 86400)
     for warning in report['warnings']:
         logger.warning("startup integrity: %s", warning)
     conn.close()

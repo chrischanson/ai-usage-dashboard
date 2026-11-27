@@ -5,28 +5,27 @@ export function renderMeterRow(label, valueText, pct, barColor, refreshStr) {
     // The reset time rides on the value line instead of taking a third line of
     // its own — with ten meters on screen that alone cost ~140px of height.
     const shortRefresh = refreshStr
-        ? String(refreshStr).replace(/^(Refreshes|Resets)\s+in\s+/i, '')
+        ? String(refreshStr)
+            .replace(/^(Refreshes|Resets)\s+in\s+/i, '')
+            .replace(/\s*\([^)]*\)\s*$/, '')
         : '';
     const refreshLine = shortRefresh
         ? `<span class="quota-refresh">${escapeHtml(shortRefresh)}</span>`
         : '';
 
-    // Map old color names to new status classes
+    // Map old color names to new status classes (remaining %: green=ok, amber=warn, red=danger)
     const colorMap = { 'green': 'ok', 'amber': 'warn', 'red': 'danger' };
     const statusClass = colorMap[barColor] || 'ok';
 
     // Calculate filled tick count: 24 ticks total, filled = round(pct/100 * 24), clamped to 0..24
     const filledCount = Math.max(0, Math.min(24, Math.round(pct / 100 * 24)));
 
-    // Build meter ticks HTML
+    // Build meter ticks HTML — all filled remaining ticks share statusClass
     let ticksHtml = '';
     for (let i = 0; i < 24; i++) {
         if (i < filledCount) {
-            // Filled tick: use status class, or danger if at/past 90% (index >= 21)
-            const tickClass = i >= 21 ? 'danger' : statusClass;
-            ticksHtml += `<span class="meter-tick filled ${tickClass}"></span>`;
+            ticksHtml += `<span class="meter-tick filled ${statusClass}"></span>`;
         } else {
-            // Unfilled tick
             ticksHtml += `<span class="meter-tick"></span>`;
         }
     }
@@ -101,12 +100,32 @@ export function quotaFooterHtml(status, emptyMessage) {
     return html;
 }
 
+function meterBarColor(pct) {
+    return pct > 50 ? 'green' : pct > 20 ? 'amber' : 'red';
+}
+
+function formatLimitRefresh(info, verb = 'Refreshes', allowDays = false) {
+    if (!info || typeof info !== 'object') return '';
+    const resetAt = Number(info.reset_at) || 0;
+    let seconds = info.refreshes_in_seconds || info.refreshes_in || 0;
+    if (resetAt > 0) {
+        seconds = Math.max(0, Math.round(resetAt - Date.now() / 1000));
+    }
+    if (seconds <= 0) return '';
+    if (allowDays && seconds >= 86400) {
+        return `${verb} in ${Math.round(seconds / 86400)} days`;
+    }
+    if (seconds < 3600) {
+        return `${verb} in ${Math.round(seconds / 60)} min`;
+    }
+    return `${verb} in ${Math.round(seconds / 3600)} hr`;
+}
+
 export function renderQuota(data, source) {
     const container = document.getElementById('quota-cards');
-    const titleEl = document.getElementById('quota-title');
 
     container.className = 'quota-cards source-' + source;
-    container.innerHTML = '';
+    container.replaceChildren();
     if (!data || Object.keys(data).length === 0) {
         container.innerHTML = '<div class="empty-state"><p>No quota details available.</p></div>';
         return;
@@ -167,24 +186,22 @@ export function renderQuota(data, source) {
                 if (isMetaKey(group)) continue;
                 const card = document.createElement('div');
                 card.className = 'quota-group';
+                card.dataset.source = src;
                 const groupLabel = group.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).replace(/\bGpt\b/g, 'GPT');
                 let limitsHtml = '';
                 for (const [limitType, info] of Object.entries(limits)) {
                     const label = limitType.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
                     const pct = clampPct(info.remaining_pct);
-                    const barColor = pct > 50 ? 'green' : pct > 20 ? 'amber' : 'red';
-                    const seconds = info.refreshes_in_seconds || info.refreshes_in || 0;
-                    let refreshStr = '';
-                    if (seconds > 0) {
-                        if (seconds < 3600) {
-                            refreshStr = `Refreshes in ${Math.round(seconds / 60)} min`;
-                        } else {
-                            refreshStr = `Refreshes in ${Math.round(seconds / 3600)} hr`;
-                        }
-                    }
-                    limitsHtml += renderMeterRow(label, `${pct.toFixed(1)}%`, pct, barColor, refreshStr);
+                    limitsHtml += renderMeterRow(
+                        label,
+                        `${pct.toFixed(1)}%`,
+                        pct,
+                        meterBarColor(pct),
+                        formatLimitRefresh(info, 'Refreshes', true),
+                    );
                 }
                 const planBadge = src === 'agy' ? ` <span class="badge badge-agy">${escapeHtml(agyPlan)}</span>` : '';
+                // TODO(security): All interpolated strings pass through escapeHtml() and numeric formatters.
                 card.innerHTML = `<h3>${escapeHtml(groupLabel)}${planBadge}</h3>${limitsHtml}`;
                 container.appendChild(card);
             }
@@ -206,13 +223,17 @@ export function renderAgyQuota(container, data) {
 
     const card = document.createElement('div');
     card.className = 'quota-group';
+    card.dataset.source = 'agy';
 
+    // Known pools in a fixed order -- Gemini, its separately-metered Argon
+    // pool directly beneath it, then Claude / GPT -- and anything new after.
+    const AGY_GROUP_ORDER = ['gemini_models', 'argon_models', 'claude_gpt_models'];
+    const rank = k => {
+        const i = AGY_GROUP_ORDER.indexOf(k);
+        return i === -1 ? AGY_GROUP_ORDER.length : i;
+    };
     const groupKeys = Object.keys(data).filter(k => !isMetaKey(k));
-    groupKeys.sort((a, b) => {
-        if (a.includes('gemini')) return -1;
-        if (b.includes('gemini')) return 1;
-        return 0;
-    });
+    groupKeys.sort((a, b) => rank(a) - rank(b));
 
     let sectionsHtml = '';
     let isFirstSection = true;
@@ -224,6 +245,8 @@ export function renderAgyQuota(container, data) {
         let subTitle = '';
         if (groupKey === 'gemini_models') {
             subTitle = 'Gemini';
+        } else if (groupKey === 'argon_models') {
+            subTitle = 'Gemini Argon';
         } else if (groupKey === 'claude_gpt_models') {
             subTitle = 'Claude / GPT';
         } else {
@@ -236,45 +259,40 @@ export function renderAgyQuota(container, data) {
         const fiveHour = limits.five_hour_limit || limits['5h'] || limits.five_hour || {};
         if (fiveHour.used !== undefined || fiveHour.remaining_pct !== undefined) {
             const pct = clampPct(fiveHour.remaining_pct);
-            const barColor = pct > 50 ? 'green' : pct > 20 ? 'amber' : 'red';
-            const seconds = fiveHour.refreshes_in_seconds || fiveHour.refreshes_in || 0;
-            let refreshStr = '';
-            if (seconds > 0) {
-                if (seconds < 3600) {
-                    refreshStr = `Refreshes in ${Math.round(seconds / 60)} min`;
-                } else {
-                    refreshStr = `Refreshes in ${Math.round(seconds / 3600)} hr`;
-                }
-            }
-            limitsHtml += renderMeterRow('Session (5h)', `${pct.toFixed(1)}%`, pct, barColor, refreshStr);
+            limitsHtml += renderMeterRow(
+                'Session (5h)',
+                `${pct.toFixed(1)}%`,
+                pct,
+                meterBarColor(pct),
+                formatLimitRefresh(fiveHour, 'Refreshes', false),
+            );
         }
 
         // Weekly limit — bottom
         const weekly = limits.weekly_limit || limits.weekly || {};
         if (weekly.used !== undefined || weekly.remaining_pct !== undefined) {
             const pct = clampPct(weekly.remaining_pct);
-            const barColor = pct > 50 ? 'green' : pct > 20 ? 'amber' : 'red';
-            const seconds = weekly.refreshes_in_seconds || weekly.refreshes_in || 0;
-            let refreshStr = '';
-            if (seconds > 0) {
-                if (seconds >= 86400) {
-                    refreshStr = `Refreshes in ${Math.round(seconds / 86400)} days`;
-                } else if (seconds >= 3600) {
-                    refreshStr = `Refreshes in ${Math.round(seconds / 3600)} hr`;
-                } else {
-                    refreshStr = `Refreshes in ${Math.round(seconds / 60)} min`;
-                }
-            }
-            limitsHtml += renderMeterRow('Weekly', `${pct.toFixed(1)}%`, pct, barColor, refreshStr);
+            limitsHtml += renderMeterRow(
+                'Weekly',
+                `${pct.toFixed(1)}%`,
+                pct,
+                meterBarColor(pct),
+                formatLimitRefresh(weekly, 'Refreshes', true),
+            );
         }
 
         for (const [limitType, info] of Object.entries(limits)) {
             if (['five_hour_limit', '5h', 'five_hour', 'weekly_limit', 'weekly'].includes(limitType)) continue;
             if (!info || typeof info !== 'object' || info.remaining_pct === undefined) continue;
             const pct = clampPct(info.remaining_pct);
-            const barColor = pct > 50 ? 'green' : pct > 20 ? 'amber' : 'red';
             const label = limitType.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-            limitsHtml += renderMeterRow(label, `${pct.toFixed(1)}%`, pct, barColor, '');
+            limitsHtml += renderMeterRow(
+                label,
+                `${pct.toFixed(1)}%`,
+                pct,
+                meterBarColor(pct),
+                formatLimitRefresh(info, 'Refreshes', true),
+            );
         }
 
         const dividerClass = isFirstSection ? '' : ' quota-section-divider';
@@ -309,14 +327,16 @@ export function renderAgyQuota(container, data) {
 
 export function renderOpenCodeCost(container, cost, status) {
     const hasCost = cost && cost.used !== undefined && cost.used !== null;
-    const spent = (cost && cost.used) || 0;
+    const spent = Number((cost && cost.used) || 0);
+    const spentDisplay = spent >= 0.01 ? formatCost(spent) : '$' + spent.toFixed(2);
     const card = document.createElement('div');
     card.className = 'quota-group';
+    card.dataset.source = 'opencode';
     const costHtml = hasCost ? `
         <div class="quota-limit">
             <div class="quota-limit-header">
-                 <span class="quota-limit-label">Total Cost</span>
-                 <span class="quota-limit-value">$${spent.toFixed(2)}</span>
+                 <span class="quota-limit-label">Lifetime Cost</span>
+                 <span class="quota-limit-value quota-cost-value">${spentDisplay}</span>
             </div>
         </div>
     ` : '';
@@ -396,6 +416,7 @@ export function codexLimitLabel(limit) {
 export function renderCodexQuota(container, rateLimit, planType) {
     const card = document.createElement('div');
     card.className = 'quota-group';
+    card.dataset.source = 'codex';
 
     const planLabel = formatCodexPlan(planType);
     // The composite container carries the sibling windows; fall back to the
@@ -413,7 +434,7 @@ export function renderCodexQuota(container, rateLimit, planType) {
         const single = limits.length === 1;
         const rows = limits.map(limit => {
             const pct = clampPct(limit.remaining_pct);
-            const barColor = pct > 50 ? 'green' : pct > 20 ? 'amber' : 'red';
+            const barColor = meterBarColor(pct);
             let label = codexLimitLabel(limit);
             if (single && label !== 'Primary Limit') label = `Primary Limit (${label})`;
             let refreshStr = codexRefreshText(limit);
@@ -441,6 +462,7 @@ export function renderCodexQuota(container, rateLimit, planType) {
 export function renderClaudeQuota(container, data, wide) {
     const card = document.createElement('div');
     card.className = wide ? 'quota-group quota-group--wide' : 'quota-group';
+    card.dataset.source = 'claude';
 
     const plan = data._plan || 'Claude Pro';
 
@@ -451,17 +473,13 @@ export function renderClaudeQuota(container, data, wide) {
     const sessionLimit = sessionGroup.five_hour || {};
     if (sessionLimit.used !== undefined) {
         const remaining = clampPct(sessionLimit.remaining_pct);
-        const barColor = remaining > 50 ? 'green' : remaining > 20 ? 'amber' : 'red';
-        const seconds = sessionLimit.refreshes_in_seconds || 0;
-        let refreshStr = '';
-        if (seconds > 0) {
-            if (seconds < 3600) {
-                refreshStr = `Resets in ${Math.round(seconds / 60)} min`;
-            } else {
-                refreshStr = `Resets in ${Math.round(seconds / 3600)} hr`;
-            }
-        }
-        limitsHtml += renderMeterRow('Session (5h)', `${remaining.toFixed(1)}% left`, remaining, barColor, refreshStr);
+        limitsHtml += renderMeterRow(
+            'Session (5h)',
+            `${remaining.toFixed(1)}% left`,
+            remaining,
+            meterBarColor(remaining),
+            formatLimitRefresh(sessionLimit, 'Resets', false),
+        );
     }
 
     // Weekly limit
@@ -469,19 +487,13 @@ export function renderClaudeQuota(container, data, wide) {
     const weeklyAll = weeklyGroup.all_models || {};
     if (weeklyAll.used !== undefined) {
         const remaining = clampPct(weeklyAll.remaining_pct);
-        const barColor = remaining > 50 ? 'green' : remaining > 20 ? 'amber' : 'red';
-        const seconds = weeklyAll.refreshes_in_seconds || 0;
-        let refreshStr = '';
-        if (seconds > 0) {
-            if (seconds >= 86400) {
-                refreshStr = `Resets in ${Math.round(seconds / 86400)} days`;
-            } else if (seconds >= 3600) {
-                refreshStr = `Resets in ${Math.round(seconds / 3600)} hr`;
-            } else {
-                refreshStr = `Resets in ${Math.round(seconds / 60)} min`;
-            }
-        }
-        limitsHtml += renderMeterRow('Weekly (All Models)', `${remaining.toFixed(1)}% left`, remaining, barColor, refreshStr);
+        limitsHtml += renderMeterRow(
+            'Weekly (All Models)',
+            `${remaining.toFixed(1)}% left`,
+            remaining,
+            meterBarColor(remaining),
+            formatLimitRefresh(weeklyAll, 'Resets', true),
+        );
     }
 
     // Per-model weekly limits
@@ -489,8 +501,13 @@ export function renderClaudeQuota(container, data, wide) {
         if (modelName === 'all_models' || !info || typeof info !== 'object') continue;
         if (info.used === undefined) continue;
         const remaining = clampPct(info.remaining_pct);
-        const barColor = remaining > 50 ? 'green' : remaining > 20 ? 'amber' : 'red';
-        limitsHtml += renderMeterRow(`Weekly: ${modelName}`, `${remaining.toFixed(1)}% left`, remaining, barColor, '');
+        limitsHtml += renderMeterRow(
+            `Weekly: ${modelName}`,
+            `${remaining.toFixed(1)}% left`,
+            remaining,
+            meterBarColor(remaining),
+            formatLimitRefresh(info, 'Resets', true),
+        );
     }
 
     card.innerHTML = `

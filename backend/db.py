@@ -26,11 +26,15 @@ series stays cumulative across tool resets. Gentle declines (agy's
 conversation dir shrinking a few percent as old files age out) are below
 the threshold and still stored verbatim — the read-time clamp handles them.
 """
+from array import array
+from bisect import bisect_left
 import json
+import math
 import os
 import os.path
 import shutil
 import sqlite3
+import threading
 from datetime import datetime, timezone, timedelta
 
 def default_db_path() -> str:
@@ -45,7 +49,6 @@ def default_db_path() -> str:
 
 _USAGE_FIELDS = ('sessions', 'messages', 'input_tokens', 'output_tokens', 'cache_read', 'cache_write')
 _MODEL_FIELDS = ('messages', 'input_tokens', 'output_tokens', 'cache_read', 'cache_write')
-_MODEL_DERIVE_FIELDS = _MODEL_FIELDS + ('cost',)
 
 
 def connect(path: str) -> sqlite3.Connection:
@@ -383,21 +386,29 @@ def _clean_legacy_telemetry_models(conn: sqlite3.Connection) -> None:
     """One-time repair: purge stale telemetry keys (e.g. 'used_claude') from agy_conv_states
     and model_usage, re-scanning conversation DBs for their true model names and consolidating
     legacy model names into clean display names across historical records."""
-    import os, json
     from parsers.agy import AgyParser
     cursor = conn.cursor()
     try:
-        cursor.execute("DELETE FROM model_usage WHERE source='agy' AND (model_name LIKE 'used_%' OR model_name LIKE 'use_%' OR model_name LIKE 'enable-%' OR model_name LIKE 'disable-%' OR model_name = 'unknown')")
+        cursor.execute(
+            "DELETE FROM model_usage WHERE source='agy' AND ("
+            "model_name LIKE 'used_%' OR model_name LIKE 'use_%' "
+            "OR model_name LIKE 'enable-%' OR model_name LIKE 'disable-%' OR model_name = 'unknown')"
+        )
 
         # Consolidate legacy AGY model names in historical model_usage rows
         cursor.execute("""
             CREATE TEMP TABLE IF NOT EXISTS tmp_model_usage AS
-            SELECT 
-                id, cycle_ts, timestamp, source,
-                CASE 
-                    WHEN source='agy' AND model_name IN ('gemini-3-flash-a', 'gemini-3-flash-b', 'gemini-3.6-flash', 'gemini-3.6-flash-tiered', 'Gemini 3.6 Flash (High)') THEN 'Gemini 3.6 Flash (High)'
-                    WHEN source='agy' AND model_name IN ('gemini-default', 'gemini-3.5-flash', 'Gemini 3.5 Flash (Low)') THEN 'Gemini 3.5 Flash (Low)'
-                    WHEN source='agy' AND model_name IN ('used_claude', 'used_non_gemini_model') THEN 'Gemini 3.6 Flash (High)'
+            SELECT cycle_ts, timestamp, source,
+                CASE
+                    WHEN source='agy' AND model_name IN (
+                        'gemini-3-flash-a', 'gemini-3-flash-b', 'gemini-3.6-flash',
+                        'gemini-3.6-flash-tiered', 'Gemini 3.6 Flash (High)'
+                    ) THEN 'Gemini 3.6 Flash (High)'
+                    WHEN source='agy' AND model_name IN (
+                        'gemini-default', 'gemini-3.5-flash', 'Gemini 3.5 Flash (Low)'
+                    ) THEN 'Gemini 3.5 Flash (Low)'
+                    WHEN source='agy' AND model_name IN ('used_claude', 'used_non_gemini_model')
+                        THEN 'Gemini 3.6 Flash (High)'
                     ELSE model_name
                 END AS target_model_name,
                 messages, input_tokens, output_tokens, cache_read, cache_write, cost
@@ -405,17 +416,19 @@ def _clean_legacy_telemetry_models(conn: sqlite3.Connection) -> None:
         """)
         cursor.execute("DELETE FROM model_usage")
         cursor.execute("""
-            INSERT INTO model_usage (cycle_ts, timestamp, source, model_name, messages, input_tokens, output_tokens, cache_read, cache_write, cost)
-            SELECT 
-                cycle_ts, MAX(timestamp), source, target_model_name,
-                SUM(messages), SUM(input_tokens), SUM(output_tokens), SUM(cache_read), SUM(cache_write), SUM(cost)
+            INSERT INTO model_usage (
+                cycle_ts, timestamp, source, model_name, messages,
+                input_tokens, output_tokens, cache_read, cache_write, cost
+            )
+            SELECT cycle_ts, MAX(timestamp), source, target_model_name,
+                   SUM(messages), SUM(input_tokens), SUM(output_tokens),
+                   SUM(cache_read), SUM(cache_write), SUM(cost)
             FROM tmp_model_usage
             GROUP BY source, cycle_ts, target_model_name
         """)
         cursor.execute("DROP TABLE IF EXISTS tmp_model_usage")
 
-        cursor.execute("SELECT value FROM meta WHERE key='agy_conv_states'")
-        row = cursor.fetchone()
+        row = cursor.execute("SELECT value FROM meta WHERE key='agy_conv_states'").fetchone()
         if row:
             state = json.loads(row['value'] if isinstance(row, sqlite3.Row) else row[0])
             files = state.get('files', {})
@@ -426,12 +439,14 @@ def _clean_legacy_telemetry_models(conn: sqlite3.Connection) -> None:
                     if os.path.exists(fpath):
                         try:
                             c = sqlite3.connect(f'file:{fpath}?mode=ro', uri=True)
-                            rws = c.execute('SELECT data FROM gen_metadata ORDER BY idx').fetchall()
-                            c.close()
+                            try:
+                                rws = c.execute('SELECT data FROM gen_metadata ORDER BY idx').fetchall()
+                            finally:
+                                c.close()
                             for (d,) in rws:
-                                if not d: continue
-                                flds = AgyParser._scan_fields(d)
-                                extracted = AgyParser._extract_model_name(flds)
+                                if not d:
+                                    continue
+                                extracted = AgyParser._extract_model_name(AgyParser._scan_fields(d))
                                 if extracted and not extracted.startswith(('used_', 'use_', 'enable-', 'disable-')):
                                     real_model = extracted
                                     break
@@ -440,9 +455,11 @@ def _clean_legacy_telemetry_models(conn: sqlite3.Connection) -> None:
                     fval['model'] = real_model
 
             new_cum_models = {}
-            for fpath, fval in files.items():
-                m = fval.get('model', 'Gemini 3.5 Flash (Low)')
-                m_entry = new_cum_models.setdefault(m, {'messages': 0, 'input_tokens': 0, 'output_tokens': 0, 'cache_read': 0})
+            for fval in files.values():
+                m_entry = new_cum_models.setdefault(
+                    fval.get('model', 'Gemini 3.5 Flash (Low)'),
+                    {'messages': 0, 'input_tokens': 0, 'output_tokens': 0, 'cache_read': 0},
+                )
                 m_entry['input_tokens'] += fval.get('input_tokens', 0)
                 m_entry['output_tokens'] += fval.get('output_tokens', 0)
                 m_entry['cache_read'] += fval.get('cache_read', 0)
@@ -451,6 +468,7 @@ def _clean_legacy_telemetry_models(conn: sqlite3.Connection) -> None:
             state['cumulative']['models'] = new_cum_models
             cursor.execute("UPDATE meta SET value = ? WHERE key='agy_conv_states'", (json.dumps(state),))
         conn.commit()
+        clear_caches()
     except Exception:
         pass
 
@@ -553,6 +571,16 @@ def rebase_reset_history(conn: sqlite3.Connection, source: str) -> dict:
                 summary['model_rows_rebased'] += 1
             last_model_stored[name] = m_stored
 
+        # Once deferred ghosts have settled, keep source offsets in lockstep
+        # with per-model offsets whenever raw model sums match the source row,
+        # mirroring _do_insert_usage so partial resets never drift apart.
+        if not pending_ghosts and (cur_models or model_off):
+            if _reconcile_source_offsets(stored, cur_models, model_off, src_off):
+                sets = ', '.join(f'{f}=?' for f in _USAGE_FIELDS)
+                conn.execute(
+                    f'UPDATE usage_history SET {sets} WHERE id=?',
+                    tuple(stored[f] + src_off.get(f, 0) for f in _USAGE_FIELDS) + (r['id'],))
+
         for name, off in model_off.items():
             if name in cur_models:
                 continue
@@ -576,6 +604,7 @@ def rebase_reset_history(conn: sqlite3.Connection, source: str) -> dict:
     if src_off or model_off:
         _save_reset_offsets(conn, source, offsets)
     conn.commit()
+    clear_caches()
     return summary
 
 
@@ -587,7 +616,8 @@ def init_db():
 
 # --- Writers (the poller is the only intended caller) ---
 
-def record_observation(conn: sqlite3.Connection, source: str, cycle_ts: int, result) -> None:
+def record_observation(conn: sqlite3.Connection, source: str, cycle_ts: int, result,
+                       duration_ms: float = 0.0) -> None:
     """Store a parser's reading. `result` is a ParserResult (or anything
     with the same attributes). Readings are stored verbatim except across a
     tool-state reset (see the module docstring), where the pre-reset
@@ -596,13 +626,15 @@ def record_observation(conn: sqlite3.Connection, source: str, cycle_ts: int, res
                      result.sessions, result.messages,
                      result.input_tokens, result.output_tokens,
                      result.cache_read, result.cache_write,
-                     result.models)
+                     result.models, duration_ms=duration_ms)
 
 
-def record_quota(conn: sqlite3.Connection, source: str, cycle_ts: int, data, plan=None) -> None:
+def record_quota(conn: sqlite3.Connection, source: str, cycle_ts: int, data, plan=None,
+                 ok: bool = True, error: str | None = None, duration_ms: float = 0.0) -> None:
     """`data` may be the normalized dict (plan carried as `_plan`) or a flat
     list of limit rows, in which case pass `plan` explicitly."""
-    _do_insert_quota(conn, source, cycle_ts, data, plan=plan)
+    _do_insert_quota(conn, source, cycle_ts, data, plan=plan,
+                     ok=ok, error=error, duration_ms=duration_ms)
 
 
 def record_status(conn: sqlite3.Connection, source: str, kind: str, cycle_ts: int,
@@ -673,7 +705,25 @@ def _save_reset_offsets(conn, source: str, offsets: dict) -> None:
         (f'reset_offsets:{source}', json.dumps(offsets)))
 
 
-def _do_insert_usage(conn, source, cycle_ts, sessions, messages, input_tokens, output_tokens, cache_read, cache_write, models):
+def _reconcile_source_offsets(base_vals: dict, models_map: dict,
+                              model_off: dict, src_off: dict) -> bool:
+    """Keep source offsets in lockstep with per-model offsets when raw model sums match."""
+    reconciled = False
+    for f in _MODEL_FIELDS:
+        model_raw_sum = sum((row[f] or 0) for row in models_map.values())
+        if base_vals[f] == model_raw_sum:
+            total_off = sum(off.get(f, 0) for off in model_off.values())
+            if src_off.get(f, 0) != total_off:
+                if total_off:
+                    src_off[f] = total_off
+                else:
+                    src_off.pop(f, None)
+                reconciled = True
+    return reconciled
+
+
+def _do_insert_usage(conn, source, cycle_ts, sessions, messages, input_tokens,
+                     output_tokens, cache_read, cache_write, models, duration_ms: float = 0.0):
     ts_str = datetime.fromtimestamp(cycle_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
     raw = dict(zip(_USAGE_FIELDS, (
         sessions or 0, messages or 0, input_tokens or 0,
@@ -684,9 +734,17 @@ def _do_insert_usage(conn, source, cycle_ts, sessions, messages, input_tokens, o
     # last stored - offset recovers the tool's own previous reading.
     offsets = _load_reset_offsets(conn, source)
     src_off = offsets['source']
+    model_off = offsets['models']
     prev = conn.execute(
         'SELECT * FROM usage_history WHERE source=? AND cycle_ts<? '
         'ORDER BY cycle_ts DESC LIMIT 1', (source, cycle_ts)).fetchone()
+
+    parsed = {}
+    for m in models or []:
+        md = _model_to_dict(m)
+        if md is not None:
+            parsed[md['model_name']] = md
+
     source_reset = False
     if prev is not None:
         for f in _USAGE_FIELDS:
@@ -695,21 +753,6 @@ def _do_insert_usage(conn, source, cycle_ts, sessions, messages, input_tokens, o
                 src_off[f] = src_off.get(f, 0) + last_raw
                 source_reset = True
 
-    conn.execute('''
-        INSERT OR REPLACE INTO usage_history (
-            timestamp, source, cycle_ts, sessions, messages,
-            input_tokens, output_tokens, cache_read, cache_write
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (ts_str, source, cycle_ts) + tuple(
-        raw[f] + src_off.get(f, 0) for f in _USAGE_FIELDS))
-
-    parsed = {}
-    for m in models or []:
-        md = _model_to_dict(m)
-        if md is not None:
-            parsed[md['model_name']] = md
-
-    model_off = offsets['models']
     if source_reset and prev is not None:
         # Models the tool reported last cycle but no longer knows about were
         # wiped with the rest of its state; freeze each at its last stored
@@ -721,18 +764,34 @@ def _do_insert_usage(conn, source, cycle_ts, sessions, messages, input_tokens, o
                 model_off[r['model_name']] = {
                     f: (r[f] or 0) for f in _MODEL_REBASE_FIELDS}
 
-    for name, md in parsed.items():
-        off = model_off.get(name, {})
-        prev_m = conn.execute(
-            'SELECT * FROM model_usage WHERE source=? AND model_name=? AND cycle_ts<? '
-            'ORDER BY cycle_ts DESC LIMIT 1', (source, name, cycle_ts)).fetchone()
-        if prev_m is not None:
-            for f in _MODEL_REBASE_FIELDS:
-                if source_reset:
+        for name, md in parsed.items():
+            off = model_off.get(name, {})
+            prev_m = conn.execute(
+                'SELECT * FROM model_usage WHERE source=? AND model_name=? AND cycle_ts<? '
+                'ORDER BY cycle_ts DESC LIMIT 1', (source, name, cycle_ts)).fetchone()
+            if prev_m is not None:
+                for f in _MODEL_REBASE_FIELDS:
                     last_raw = (prev_m[f] or 0) - off.get(f, 0)
                     if _is_reset(md[f] or 0, last_raw):
                         off[f] = off.get(f, 0) + last_raw
                         model_off[name] = off
+
+        # Keep source offsets in lockstep with per-model offsets for any field
+        # attributed across models so partial resets (some models wiped while
+        # others survive) never double-count surviving models in usage_history.
+        if parsed or model_off:
+            _reconcile_source_offsets(raw, parsed, model_off, src_off)
+
+    conn.execute('''
+        INSERT OR REPLACE INTO usage_history (
+            timestamp, source, cycle_ts, sessions, messages,
+            input_tokens, output_tokens, cache_read, cache_write
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (ts_str, source, cycle_ts) + tuple(
+        raw[f] + src_off.get(f, 0) for f in _USAGE_FIELDS))
+
+    for name, md in parsed.items():
+        off = model_off.get(name, {})
         conn.execute('''
             INSERT OR REPLACE INTO model_usage (
                 timestamp, source, cycle_ts, model_name, messages,
@@ -760,169 +819,1108 @@ def _do_insert_usage(conn, source, cycle_ts, sessions, messages, input_tokens, o
     # Invariant: every usage_history write is paired with a collection_status
     # row, enforced here (not by caller discipline) so no future caller —
     # poller, test, or one-off script — can silently create ungoverned data.
-    # A caller with real timing info (e.g. the poller) may overwrite this
-    # afterwards via record_status(); that's an idempotent no-op otherwise.
     conn.execute('''
         INSERT OR REPLACE INTO collection_status (source, kind, cycle_ts, timestamp, ok, error, duration_ms)
-        VALUES (?, 'usage', ?, ?, 1, NULL, 0.0)
-    ''', (source, cycle_ts, ts_str))
+        VALUES (?, 'usage', ?, ?, 1, NULL, ?)
+    ''', (source, cycle_ts, ts_str, duration_ms))
 
     conn.commit()
 
 
 # --- Read-time derivation ---
 
-def _derive_usage_rows(rows: list, last_only: bool = False, start_ts: int = None) -> list:
-    """Convert raw observation rows (one source, ascending cycle_ts) into
-    display rows: each _USAGE_FIELDS key becomes the cumulative total since
-    the first observation, and delta_<field> holds the per-cycle increment.
-    A raw counter decrease (tool reinstalled/reset) clamps that delta to 0
-    and self-heals on the next cycle.
-
-    The running totals inherently need the full series (the clamp means the
-    total is not just last - first), but with last_only=True only the final
-    row is materialized as a dict — earlier rows contribute their deltas and
-    nothing else."""
-    out = []
-    prev_raw = None
-    totals = {f: 0 for f in _USAGE_FIELDS}
-    last_index = len(rows) - 1
-    for i, r in enumerate(rows):
-        raw = {f: (r[f] or 0) for f in _USAGE_FIELDS}
-        deltas = {}
-        for f in _USAGE_FIELDS:
-            delta = 0 if prev_raw is None else max(0, raw[f] - prev_raw[f])
-            totals[f] += delta
-            deltas[f] = delta
-        prev_raw = raw
-        if last_only and i != last_index:
-            continue
-        if start_ts is not None and r['cycle_ts'] < start_ts:
-            continue
-        d = dict(r)
-        for f in _USAGE_FIELDS:
-            d[f] = totals[f]
-            d[f'delta_{f}'] = deltas[f]
-        out.append(d)
-    return out
+def _source_deltas_map(u_rows: list) -> tuple:
+    """Return `(source_min_ts, {cycle_ts: (dm, din, dout, dcr, dcw)})` from derived source rows."""
+    if not u_rows:
+        return None, {}
+    min_ts = u_rows[0]['cycle_ts']
+    deltas = {
+        r['cycle_ts']: (
+            r['delta_messages'],
+            r['delta_input_tokens'],
+            r['delta_output_tokens'],
+            r['delta_cache_read'],
+            r['delta_cache_write'],
+        )
+        for r in u_rows
+    }
+    return min_ts, deltas
 
 
-def _derive_model_rows(model_rows: list, only_cycle: int = None, start_ts: int = None) -> dict:
-    """Same derivation per (model_name), for one source's model_usage rows in
-    ascending cycle_ts order. Returns {cycle_ts: [derived model dicts]};
-    with only_cycle set, only that cycle's dicts are built (the walk still
-    covers every row, which the running totals require)."""
-    prev_raw = {}
-    totals = {}
+def _make_model_dict(source: str, cts: int, ts_str: str, name: str,
+                     tot_m: int, tot_in: int, tot_out: int, tot_cr: int, tot_cw: int, tot_cost: float,
+                     dm: int, din: int, dout: int, dcr: int, dcw: int, dcost: float,
+                     row_id: int | None = None) -> dict:
+    d = {
+        'source': source,
+        'cycle_ts': cts,
+        'timestamp': ts_str,
+        'model_name': name,
+        'messages': tot_m,
+        'input_tokens': tot_in,
+        'output_tokens': tot_out,
+        'cache_read': tot_cr,
+        'cache_write': tot_cw,
+        'cost': tot_cost,
+        'delta_messages': dm,
+        'delta_input_tokens': din,
+        'delta_output_tokens': dout,
+        'delta_cache_read': dcr,
+        'delta_cache_write': dcw,
+        'delta_cost': dcost,
+    }
+    if row_id is not None:
+        d['id'] = row_id
+    return d
+
+
+def _models_by_cycle_from_tracks(by_model: dict, source: str, cycle_timestamps: dict,
+                                 start_ts: int | None = None, only_cycle: int | None = None) -> dict:
+    """Reconstruct per-cycle model breakdown dicts from compact cached `array` tracks."""
     by_cycle: dict = {}
-    for r in model_rows:
-        name = r['model_name']
-        raw = {f: (r[f] or 0) for f in _MODEL_DERIVE_FIELDS}
-        tot = totals.setdefault(name, {f: (0.0 if f == 'cost' else 0) for f in _MODEL_DERIVE_FIELDS})
-        prev = prev_raw.get(name)
-        deltas = {}
-        for f in _MODEL_DERIVE_FIELDS:
-            if f == 'cost':
-                delta = 0.0 if prev is None else max(0.0, float(raw[f]) - float(prev[f]))
+    for name, track in by_model.items():
+        ts_arr = track['ts']
+        if not ts_arr:
+            continue
+        if only_cycle is not None:
+            i = bisect_left(ts_arr, only_cycle)
+            if i >= len(ts_arr) or ts_arr[i] != only_cycle:
+                continue
+            lo, hi = i, i + 1
+        elif start_ts is not None:
+            lo, hi = bisect_left(ts_arr, start_ts), len(ts_arr)
+        else:
+            lo, hi = 0, len(ts_arr)
+
+        msgs, inps, outs, crs, cws, costs = (
+            track['msg'], track['inp'], track['out'], track['cr'], track['cw'], track['cost']
+        )
+        for i in range(lo, hi):
+            cts = ts_arr[i]
+            tot_m, tot_in, tot_out, tot_cr, tot_cw, tot_cost = (
+                msgs[i], inps[i], outs[i], crs[i], cws[i], costs[i]
+            )
+            if i == 0:
+                dm, din, dout, dcr, dcw, dcost = tot_m, tot_in, tot_out, tot_cr, tot_cw, tot_cost
             else:
-                delta = 0 if prev is None else max(0, int(raw[f]) - int(prev[f]))
-            tot[f] += delta
-            deltas[f] = delta
-        prev_raw[name] = raw
-        if only_cycle is not None and r['cycle_ts'] != only_cycle:
-            continue
-        if start_ts is not None and r['cycle_ts'] < start_ts:
-            continue
-        d = dict(r)
-        for f in _MODEL_DERIVE_FIELDS:
-            d[f] = tot[f]
-            d[f'delta_{f}'] = deltas[f]
-        by_cycle.setdefault(r['cycle_ts'], []).append(d)
+                dm = tot_m - msgs[i - 1]
+                din = tot_in - inps[i - 1]
+                dout = tot_out - outs[i - 1]
+                dcr = tot_cr - crs[i - 1]
+                dcw = tot_cw - cws[i - 1]
+                dcost = max(0.0, tot_cost - costs[i - 1])
+            ts_str = cycle_timestamps.get(cts)
+            if ts_str is None:
+                ts_str = datetime.fromtimestamp(cts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+            by_cycle.setdefault(cts, []).append(_make_model_dict(
+                source, cts, ts_str, name,
+                tot_m, tot_in, tot_out, tot_cr, tot_cw, tot_cost,
+                dm, din, dout, dcr, dcw, dcost,
+            ))
+    for models in by_cycle.values():
+        models.sort(key=lambda m: (-m['input_tokens'], m['model_name']))
     return by_cycle
 
 
+# In-memory incremental series caches keyed inside `_latest_cache` by
+# `(db_file, source, 'usage' | 'models')`. Keeping both inside `_latest_cache`
+# preserves compatibility with existing callers/tests that clear `_latest_cache`
+# directly. In-memory (`:memory:`) databases are never cached because distinct
+# connections share the same empty db_file string.
+_cache_lock = threading.Lock()
+_latest_cache: dict = {}
+_series_locks: dict = {}
+_series_locks_guard = threading.Lock()
+
+
+def _series_lock_for(cache_key: tuple) -> threading.Lock:
+    """Per-(db_file, source, kind) lock preventing concurrent cold rebuild stampedes."""
+    with _series_locks_guard:
+        lock = _series_locks.get(cache_key)
+        if lock is None:
+            lock = _series_locks[cache_key] = threading.Lock()
+        return lock
+
+
+def clear_caches() -> None:
+    """Clear all cached derived usage and model series."""
+    with _cache_lock:
+        _latest_cache.clear()
+
+
+def _db_file_for_conn(conn: sqlite3.Connection) -> str:
+    row = conn.execute("PRAGMA database_list").fetchone()
+    return row[2] if row and len(row) > 2 else ''
+
+
+def _derive_usage_tuples(raw_tuples: list, prev_raw=None, totals=None):
+    if totals is None:
+        tot_s = tot_m = tot_in = tot_out = tot_cr = tot_cw = 0
+    else:
+        tot_s, tot_m, tot_in, tot_out, tot_cr, tot_cw = totals
+
+    ts_arr = array('q')
+    derived = []
+    for row_id, src, cts, ts_str, r_s, r_m, r_in, r_out, r_cr, r_cw in raw_tuples:
+        s = r_s or 0
+        m = r_m or 0
+        inp = r_in or 0
+        out = r_out or 0
+        cr = r_cr or 0
+        cw = r_cw or 0
+        if prev_raw is None:
+            ds = dm = din = dout = dcr = dcw = 0
+        else:
+            ps, pm, pin, pout, pcr, pcw = prev_raw
+            ds = s - ps if s > ps else 0
+            dm = m - pm if m > pm else 0
+            din = inp - pin if inp > pin else 0
+            dout = out - pout if out > pout else 0
+            dcr = cr - pcr if cr > pcr else 0
+            dcw = cw - pcw if cw > pcw else 0
+        tot_s += ds
+        tot_m += dm
+        tot_in += din
+        tot_out += dout
+        tot_cr += dcr
+        tot_cw += dcw
+        prev_raw = (s, m, inp, out, cr, cw)
+        cts_i = cts or 0
+        ts_arr.append(cts_i)
+        derived.append({
+            'id': row_id,
+            'source': src,
+            'cycle_ts': cts_i,
+            'timestamp': ts_str,
+            'sessions': tot_s,
+            'messages': tot_m,
+            'input_tokens': tot_in,
+            'output_tokens': tot_out,
+            'cache_read': tot_cr,
+            'cache_write': tot_cw,
+            'delta_sessions': ds,
+            'delta_messages': dm,
+            'delta_input_tokens': din,
+            'delta_output_tokens': dout,
+            'delta_cache_read': dcr,
+            'delta_cache_write': dcw,
+        })
+    return ts_arr, derived, prev_raw, (tot_s, tot_m, tot_in, tot_out, tot_cr, tot_cw)
+
+
+_USAGE_COLS_SQL = (
+    "id, source, cycle_ts, timestamp, sessions, messages, "
+    "input_tokens, output_tokens, cache_read, cache_write"
+)
+
+
+def _get_usage_series(conn: sqlite3.Connection, source: str, db_file: str = None) -> dict:
+    """Return `{ 'ts': array('q'), 'rows': list[dict] }` for `source`, using
+    O(1) B-tree endpoint + primary-key-tail checks and incremental poll appends."""
+    if db_file is None:
+        db_file = _db_file_for_conn(conn)
+    cur = conn.cursor()
+    cur.row_factory = None
+
+    if not db_file:
+        cur.execute(
+            f"SELECT {_USAGE_COLS_SQL} FROM usage_history WHERE source=? ORDER BY cycle_ts ASC",
+            (source,),
+        )
+        ts_arr, derived, _, _ = _derive_usage_tuples(cur.fetchall())
+        return {'ts': ts_arr, 'rows': derived}
+
+    head = cur.execute(
+        f"SELECT {_USAGE_COLS_SQL} FROM usage_history WHERE source=? ORDER BY cycle_ts ASC LIMIT 1",
+        (source,),
+    ).fetchone()
+    if head is None:
+        return {'ts': array('q'), 'rows': []}
+
+    tail = cur.execute(
+        f"SELECT {_USAGE_COLS_SQL} FROM usage_history WHERE source=? ORDER BY cycle_ts DESC LIMIT 1",
+        (source,),
+    ).fetchone()
+    uh_max_id = cur.execute("SELECT MAX(id) FROM usage_history").fetchone()[0] or 0
+
+    cache_key = (db_file, source, 'usage')
+    with _cache_lock:
+        cached = _latest_cache.get(cache_key)
+    if (
+        cached is not None
+        and head == cached['head']
+        and tail == cached['tail']
+        and uh_max_id == cached['checked_max_id']
+    ):
+        return cached
+
+    with _series_lock_for(cache_key):
+        with _cache_lock:
+            cached = _latest_cache.get(cache_key)
+
+        if cached is not None and head == cached['head']:
+            if tail == cached['tail']:
+                if uh_max_id == cached['checked_max_id']:
+                    return cached
+                if uh_max_id > cached['checked_max_id']:
+                    has_mid = cur.execute(
+                        "SELECT 1 FROM usage_history WHERE id > ? AND source=? LIMIT 1",
+                        (cached['checked_max_id'], source),
+                    ).fetchone()
+                    if has_mid is None:
+                        updated = {**cached, 'checked_max_id': uh_max_id}
+                        with _cache_lock:
+                            _latest_cache[cache_key] = updated
+                        return updated
+            elif tail[2] > cached['max_ts'] and uh_max_id > cached['checked_max_id']:
+                prev_tail = cur.execute(
+                    f"SELECT {_USAGE_COLS_SQL} FROM usage_history WHERE source=? AND cycle_ts=?",
+                    (source, cached['max_ts']),
+                ).fetchone()
+                if prev_tail == cached['tail']:
+                    add_raw = cur.execute(
+                        f"SELECT {_USAGE_COLS_SQL} FROM usage_history "
+                        "WHERE id > ? AND source=? ORDER BY cycle_ts ASC",
+                        (cached['checked_max_id'], source),
+                    ).fetchall()
+                    if add_raw and add_raw[0][2] > cached['max_ts'] and add_raw[-1] == tail:
+                        add_ts, add_rows, prev_raw, totals = _derive_usage_tuples(
+                            add_raw, prev_raw=cached['prev_raw'], totals=cached['totals']
+                        )
+                        new_ts = array('q', cached['ts'])
+                        new_ts.extend(add_ts)
+                        new_entry = {
+                            'checked_max_id': uh_max_id,
+                            'head': head,
+                            'tail': tail,
+                            'max_ts': tail[2],
+                            'prev_raw': prev_raw,
+                            'totals': totals,
+                            'ts': new_ts,
+                            'rows': cached['rows'] + add_rows,
+                        }
+                        with _cache_lock:
+                            _latest_cache[cache_key] = new_entry
+                        return new_entry
+
+        all_raw = cur.execute(
+            f"SELECT {_USAGE_COLS_SQL} FROM usage_history WHERE source=? ORDER BY cycle_ts ASC",
+            (source,),
+        ).fetchall()
+        if not all_raw:
+            return {'ts': array('q'), 'rows': []}
+        rebuilt_max_id = cur.execute("SELECT MAX(id) FROM usage_history").fetchone()[0] or 0
+        ts_arr, derived, prev_raw, totals = _derive_usage_tuples(all_raw)
+        new_entry = {
+            'checked_max_id': rebuilt_max_id,
+            'head': all_raw[0],
+            'tail': all_raw[-1],
+            'max_ts': all_raw[-1][2],
+            'prev_raw': prev_raw,
+            'totals': totals,
+            'ts': ts_arr,
+            'rows': derived,
+        }
+        with _cache_lock:
+            _latest_cache[cache_key] = new_entry
+        return new_entry
+
+
+def _model_fp_rows(cur, source: str, cycle_ts: int) -> tuple:
+    cur.execute(
+        "SELECT id, model_name, messages, input_tokens, output_tokens, "
+        "cache_read, cache_write, ROUND(COALESCE(cost, 0.0), 8) "
+        "FROM model_usage WHERE source=? AND cycle_ts=? ORDER BY model_name ASC",
+        (source, cycle_ts),
+    )
+    return tuple(cur.fetchall())
+
+
+def _append_model_tuples(raw_rows: list, source: str, max_ts: int,
+                         by_model: dict = None, clone_touched: bool = False,
+                         source_min_ts: int = None, source_deltas: dict = None):
+    tracks = {} if by_model is None else dict(by_model)
+    cloned = set()
+    latest_models = []
+    src_deltas = source_deltas or {}
+    max_ts_str = (
+        datetime.fromtimestamp(max_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        if max_ts else ''
+    )
+
+    # Mutable per-model accumulator + bound array.append methods so existing-model
+    # rows (~99.95% of scans) avoid per-row tuple/dict unpacking & allocation.
+    fast: dict[str, list] = {}
+
+    def _get_fast(name: str) -> list:
+        st = fast.get(name)
+        if st is not None:
+            return st
+        track = tracks[name]
+        if clone_touched and name not in cloned:
+            track = {
+                'ts': array('q', track['ts']),
+                'msg': array('q', track['msg']),
+                'inp': array('q', track['inp']),
+                'out': array('q', track['out']),
+                'cr': array('q', track['cr']),
+                'cw': array('q', track['cw']),
+                'cost': array('d', track['cost']),
+                'prev_raw': track['prev_raw'],
+                'totals': track['totals'],
+            }
+            tracks[name] = track
+            cloned.add(name)
+        pm, pin, pout, pcr, pcw, pcost = track['prev_raw']
+        tm, tin, tout, tcr, tcw, tcost = track['totals']
+        st = [
+            pm, pin, pout, pcr, pcw, pcost,
+            tm, tin, tout, tcr, tcw, tcost,
+            track['ts'].append, track['msg'].append, track['inp'].append,
+            track['out'].append, track['cr'].append, track['cw'].append,
+            track['cost'].append,
+        ]
+        fast[name] = st
+        return st
+
+    n = len(raw_rows)
+    idx = 0
+    while idx < n:
+        cts_first = raw_rows[idx][1] or 0
+        end = idx + 1
+        while end < n and (raw_rows[end][1] or 0) == cts_first:
+            end += 1
+
+        all_known = True
+        for k in range(idx, end):
+            if raw_rows[k][2] not in tracks:
+                all_known = False
+                break
+
+        if all_known:
+            for k in range(idx, end):
+                row_id, cts, name, r_m, r_in, r_out, r_cr, r_cw, r_cost = raw_rows[k]
+                m = r_m or 0
+                inp = r_in or 0
+                out = r_out or 0
+                cr = r_cr or 0
+                cw = r_cw or 0
+                cost = float(r_cost or 0.0)
+                cts_i = cts or 0
+
+                st = _get_fast(name)
+                dm = m - st[0] if m > st[0] else 0
+                din = inp - st[1] if inp > st[1] else 0
+                dout = out - st[2] if out > st[2] else 0
+                dcr = cr - st[3] if cr > st[3] else 0
+                dcw = cw - st[4] if cw > st[4] else 0
+                dcost = cost - st[5] if cost > st[5] else 0.0
+                st[0] = m; st[1] = inp; st[2] = out; st[3] = cr; st[4] = cw; st[5] = cost
+                tot_m = st[6] + dm
+                tot_in = st[7] + din
+                tot_out = st[8] + dout
+                tot_cr = st[9] + dcr
+                tot_cw = st[10] + dcw
+                tot_cost = st[11] + dcost
+                st[6] = tot_m; st[7] = tot_in; st[8] = tot_out
+                st[9] = tot_cr; st[10] = tot_cw; st[11] = tot_cost
+                st[12](cts_i); st[13](tot_m); st[14](tot_in); st[15](tot_out)
+                st[16](tot_cr); st[17](tot_cw); st[18](tot_cost)
+
+                if cts_i == max_ts:
+                    latest_models.append(_make_model_dict(
+                        source, cts_i, max_ts_str, name,
+                        tot_m, tot_in, tot_out, tot_cr, tot_cw, tot_cost,
+                        dm, din, dout, dcr, dcw, dcost, row_id=row_id,
+                    ))
+            idx = end
+            continue
+
+        batch = raw_rows[idx:end]
+        idx = end
+        existing_batch = []
+        new_batch = []
+        for row in batch:
+            (existing_batch if row[2] in tracks else new_batch).append(row)
+
+        ex_dm = ex_din = ex_dout = ex_dcr = ex_dcw = 0
+
+        for row_id, cts, name, r_m, r_in, r_out, r_cr, r_cw, r_cost in existing_batch:
+            m = r_m or 0
+            inp = r_in or 0
+            out = r_out or 0
+            cr = r_cr or 0
+            cw = r_cw or 0
+            cost = float(r_cost or 0.0)
+            cts_i = cts or 0
+
+            st = _get_fast(name)
+            dm = m - st[0] if m > st[0] else 0
+            din = inp - st[1] if inp > st[1] else 0
+            dout = out - st[2] if out > st[2] else 0
+            dcr = cr - st[3] if cr > st[3] else 0
+            dcw = cw - st[4] if cw > st[4] else 0
+            dcost = cost - st[5] if cost > st[5] else 0.0
+            ex_dm += dm
+            ex_din += din
+            ex_dout += dout
+            ex_dcr += dcr
+            ex_dcw += dcw
+            st[0] = m; st[1] = inp; st[2] = out; st[3] = cr; st[4] = cw; st[5] = cost
+            tot_m = st[6] + dm
+            tot_in = st[7] + din
+            tot_out = st[8] + dout
+            tot_cr = st[9] + dcr
+            tot_cw = st[10] + dcw
+            tot_cost = st[11] + dcost
+            st[6] = tot_m; st[7] = tot_in; st[8] = tot_out
+            st[9] = tot_cr; st[10] = tot_cw; st[11] = tot_cost
+            st[12](cts_i); st[13](tot_m); st[14](tot_in); st[15](tot_out)
+            st[16](tot_cr); st[17](tot_cw); st[18](tot_cost)
+
+            if cts_i == max_ts:
+                latest_models.append(_make_model_dict(
+                    source, cts_i, max_ts_str, name,
+                    tot_m, tot_in, tot_out, tot_cr, tot_cw, tot_cost,
+                    dm, din, dout, dcr, dcw, dcost, row_id=row_id,
+                ))
+
+        can_claim = (
+            source_min_ts is not None
+            and cts_first > source_min_ts
+            and cts_first in src_deltas
+        )
+        if can_claim:
+            s_dm, s_din, s_dout, s_dcr, s_dcw = src_deltas[cts_first]
+            rem_dm = max(0, s_dm - ex_dm)
+            rem_din = max(0, s_din - ex_din)
+            rem_dout = max(0, s_dout - ex_dout)
+            rem_dcr = max(0, s_dcr - ex_dcr)
+            rem_dcw = max(0, s_dcw - ex_dcw)
+        else:
+            rem_dm = rem_din = rem_dout = rem_dcr = rem_dcw = 0
+
+        for row_id, cts, name, r_m, r_in, r_out, r_cr, r_cw, r_cost in new_batch:
+            m = r_m or 0
+            inp = r_in or 0
+            out = r_out or 0
+            cr = r_cr or 0
+            cw = r_cw or 0
+            cost = float(r_cost or 0.0)
+            cts_i = cts or 0
+
+            if can_claim and name != 'Unattributed':
+                dm = min(m, rem_dm); rem_dm -= dm
+                din = min(inp, rem_din); rem_din -= din
+                dout = min(out, rem_dout); rem_dout -= dout
+                dcr = min(cr, rem_dcr); rem_dcr -= dcr
+                dcw = min(cw, rem_dcw); rem_dcw -= dcw
+                raw_tok = inp + out
+                if raw_tok > 0:
+                    dcost = cost * ((din + dout) / raw_tok)
+                elif m > 0:
+                    dcost = cost * (dm / m)
+                else:
+                    dcost = 0.0
+            else:
+                dm = din = dout = dcr = dcw = 0
+                dcost = 0.0
+
+            tot_m, tot_in, tot_out, tot_cr, tot_cw, tot_cost = dm, din, dout, dcr, dcw, dcost
+            track = {
+                'ts': array('q', [cts_i]),
+                'msg': array('q', [tot_m]),
+                'inp': array('q', [tot_in]),
+                'out': array('q', [tot_out]),
+                'cr': array('q', [tot_cr]),
+                'cw': array('q', [tot_cw]),
+                'cost': array('d', [tot_cost]),
+                'prev_raw': (m, inp, out, cr, cw, cost),
+                'totals': (tot_m, tot_in, tot_out, tot_cr, tot_cw, tot_cost),
+            }
+            tracks[name] = track
+            cloned.add(name)
+
+            if cts_i == max_ts:
+                latest_models.append(_make_model_dict(
+                    source, cts_i, max_ts_str, name,
+                    tot_m, tot_in, tot_out, tot_cr, tot_cw, tot_cost,
+                    dm, din, dout, dcr, dcw, dcost, row_id=row_id,
+                ))
+
+    for name, st in fast.items():
+        tr = tracks[name]
+        tr['prev_raw'] = tuple(st[:6])
+        tr['totals'] = tuple(st[6:12])
+
+    latest_models.sort(key=lambda d: (-d['input_tokens'], d['model_name']))
+    return tracks, latest_models
+
+
+_MODEL_COLS_SQL = (
+    "id, cycle_ts, model_name, messages, input_tokens, "
+    "output_tokens, cache_read, cache_write, cost"
+)
+
+
+def _get_model_series(conn: sqlite3.Connection, source: str, db_file: str = None,
+                      u_series: dict = None) -> dict:
+    """Return compact per-model `array` series + derived `latest_models` for `source`."""
+    if db_file is None:
+        db_file = _db_file_for_conn(conn)
+    cur = conn.cursor()
+    cur.row_factory = None
+
+    if not db_file:
+        cur.execute(
+            f"SELECT {_MODEL_COLS_SQL} FROM model_usage WHERE source=? "
+            "ORDER BY cycle_ts ASC, model_name ASC",
+            (source,),
+        )
+        all_raw = cur.fetchall()
+        if not all_raw:
+            return {'max_ts': None, 'by_model': {}, 'latest_models': []}
+        max_ts = all_raw[-1][1]
+        if u_series is None:
+            u_series = _get_usage_series(conn, source, db_file=db_file)
+        src_min_ts, src_deltas = _source_deltas_map(u_series['rows'])
+        tracks, latest_models = _append_model_tuples(
+            all_raw, source, max_ts,
+            source_min_ts=src_min_ts, source_deltas=src_deltas,
+        )
+        return {'max_ts': max_ts, 'by_model': tracks, 'latest_models': latest_models}
+
+    min_ts, max_ts, mu_max_id = cur.execute(
+        "SELECT "
+        "(SELECT cycle_ts FROM model_usage WHERE source=? ORDER BY cycle_ts ASC LIMIT 1), "
+        "(SELECT cycle_ts FROM model_usage WHERE source=? ORDER BY cycle_ts DESC LIMIT 1), "
+        "(SELECT COALESCE(MAX(id), 0) FROM model_usage)",
+        (source, source),
+    ).fetchone()
+    if min_ts is None:
+        return {'max_ts': None, 'by_model': {}, 'latest_models': []}
+
+    head = _model_fp_rows(cur, source, min_ts)
+    tail = _model_fp_rows(cur, source, max_ts) if max_ts != min_ts else head
+
+    cache_key = (db_file, source, 'models')
+    with _cache_lock:
+        cached = _latest_cache.get(cache_key)
+    if (
+        cached is not None
+        and head == cached['head']
+        and tail == cached['tail']
+        and max_ts == cached['max_ts']
+        and mu_max_id == cached['checked_max_id']
+    ):
+        return cached
+
+    with _series_lock_for(cache_key):
+        with _cache_lock:
+            cached = _latest_cache.get(cache_key)
+
+        if cached is not None and head == cached['head']:
+            if tail == cached['tail'] and max_ts == cached['max_ts']:
+                if mu_max_id == cached['checked_max_id']:
+                    return cached
+                if mu_max_id > cached['checked_max_id']:
+                    has_mid = cur.execute(
+                        "SELECT 1 FROM model_usage WHERE id > ? AND source=? LIMIT 1",
+                        (cached['checked_max_id'], source),
+                    ).fetchone()
+                    if has_mid is None:
+                        updated = {**cached, 'checked_max_id': mu_max_id}
+                        with _cache_lock:
+                            _latest_cache[cache_key] = updated
+                        return updated
+            elif max_ts > cached['max_ts'] and mu_max_id > cached['checked_max_id']:
+                prev_tail = _model_fp_rows(cur, source, cached['max_ts'])
+                if prev_tail == cached['tail']:
+                    add_raw = cur.execute(
+                        f"SELECT {_MODEL_COLS_SQL} FROM model_usage "
+                        "WHERE id > ? AND source=? ORDER BY cycle_ts ASC, model_name ASC",
+                        (cached['checked_max_id'], source),
+                    ).fetchall()
+                    if add_raw and add_raw[0][1] > cached['max_ts']:
+                        added_tail = tuple(
+                            (r[0], r[2], r[3], r[4], r[5], r[6], r[7], round(float(r[8] or 0.0), 8))
+                            for r in add_raw if r[1] == max_ts
+                        )
+                        if added_tail == tail:
+                            if u_series is None:
+                                u_series = _get_usage_series(conn, source, db_file=db_file)
+                            u_rows = u_series['rows']
+                            src_min_ts = u_rows[0]['cycle_ts'] if u_rows else None
+                            tail_start = bisect_left(u_series['ts'], add_raw[0][1]) if u_rows else 0
+                            _, tail_deltas = _source_deltas_map(u_rows[tail_start:])
+                            tracks, latest_models = _append_model_tuples(
+                                add_raw, source, max_ts,
+                                by_model=cached['by_model'], clone_touched=True,
+                                source_min_ts=src_min_ts, source_deltas=tail_deltas,
+                            )
+                            new_entry = {
+                                'checked_max_id': mu_max_id,
+                                'head': head,
+                                'tail': tail,
+                                'max_ts': max_ts,
+                                'by_model': tracks,
+                                'latest_models': latest_models,
+                            }
+                            with _cache_lock:
+                                _latest_cache[cache_key] = new_entry
+                            return new_entry
+
+        all_raw = cur.execute(
+            f"SELECT {_MODEL_COLS_SQL} FROM model_usage WHERE source=? "
+            "ORDER BY cycle_ts ASC, model_name ASC",
+            (source,),
+        ).fetchall()
+        if not all_raw:
+            return {'max_ts': None, 'by_model': {}, 'latest_models': []}
+        rebuilt_max_id = cur.execute("SELECT MAX(id) FROM model_usage").fetchone()[0] or 0
+        r_min_ts = all_raw[0][1]
+        r_max_ts = all_raw[-1][1]
+        rebuilt_head = _model_fp_rows(cur, source, r_min_ts)
+        rebuilt_tail = _model_fp_rows(cur, source, r_max_ts) if r_max_ts != r_min_ts else rebuilt_head
+        if u_series is None:
+            u_series = _get_usage_series(conn, source, db_file=db_file)
+        src_min_ts, src_deltas = _source_deltas_map(u_series['rows'])
+        tracks, latest_models = _append_model_tuples(
+            all_raw, source, r_max_ts,
+            source_min_ts=src_min_ts, source_deltas=src_deltas,
+        )
+        new_entry = {
+            'checked_max_id': rebuilt_max_id,
+            'head': rebuilt_head,
+            'tail': rebuilt_tail,
+            'max_ts': r_max_ts,
+            'by_model': tracks,
+            'latest_models': latest_models,
+        }
+        with _cache_lock:
+            _latest_cache[cache_key] = new_entry
+        return new_entry
+
+
+def warm_caches(db_path: str) -> None:
+    """Pre-populate derived usage and model series caches for all sources."""
+    if not db_path or db_path == ':memory:':
+        return
+    try:
+        from source_registry import get_all_names
+        conn = connect(db_path)
+        try:
+            db_file = _db_file_for_conn(conn)
+            if not db_file:
+                return
+            for src in get_all_names():
+                u_series = _get_usage_series(conn, src, db_file=db_file)
+                _get_model_series(conn, src, db_file=db_file, u_series=u_series)
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
 def _derived_source_history(conn: sqlite3.Connection, source: str, with_models: bool = True,
-                            latest_only: bool = False, start_ts: int = None) -> list:
-    # NOTE: start_ts filters which rows are materialized, not which rows are
-    # read. Cumulative totals use clamped deltas (a counter drop contributes
-    # 0 and self-heals), so the total at any cycle depends on every prior
-    # cycle — there is no SQL-level lower bound that preserves correctness.
-    # Rows below start_ts therefore still contribute their deltas via the
-    # arithmetic-only path in _derive_usage_rows/_derive_model_rows (no dict
-    # alloc), and only the requested window is materialized. At 90-day
-    # retention (~13k rows/source) this walk is single-digit milliseconds;
-    # the hot per-minute path (latest_usage) bypasses it via _latest_cache.
-    cursor = conn.cursor()
-    cursor.execute('SELECT * FROM usage_history WHERE source=? ORDER BY cycle_ts ASC', (source,))
-    rows = _derive_usage_rows(cursor.fetchall(), last_only=latest_only, start_ts=start_ts)
-    if rows and with_models:
-        cursor.execute(
-            'SELECT * FROM model_usage WHERE source=? ORDER BY cycle_ts ASC, model_name ASC',
-            (source,))
-        only_cycle = rows[-1]['cycle_ts'] if latest_only else None
-        models_by_cycle = _derive_model_rows(cursor.fetchall(), only_cycle=only_cycle, start_ts=start_ts)
+                            latest_only: bool = False, start_ts: int = None,
+                            db_file: str = None, max_points: int = 0) -> list:
+    u_series = _get_usage_series(conn, source, db_file=db_file)
+    all_u_rows = u_series['rows']
+    if not all_u_rows:
+        return []
+
+    if not with_models:
+        if latest_only:
+            last = all_u_rows[-1]
+            if start_ts is not None and last['cycle_ts'] < start_ts:
+                return []
+            return [dict(last)]
+        sliced = all_u_rows[bisect_left(u_series['ts'], start_ts):] if start_ts is not None else all_u_rows
+        if max_points and max_points > 0 and len(sliced) > max_points:
+            return downsample_history(sliced, max_points=max_points, floor_ts=start_ts)
+        return [dict(r) for r in sliced]
+
+    if latest_only:
+        last_u = dict(all_u_rows[-1])
+        if start_ts is not None and last_u['cycle_ts'] < start_ts:
+            return []
+        last_cts = last_u['cycle_ts']
+        m_series = _get_model_series(conn, source, db_file=db_file, u_series=u_series)
+        if m_series['max_ts'] == last_cts:
+            last_u['models'] = [dict(m) for m in m_series['latest_models']]
+        elif m_series['max_ts'] is None or m_series['max_ts'] < last_cts:
+            last_u['models'] = []
+        else:
+            models_by_cycle = _models_by_cycle_from_tracks(
+                m_series['by_model'], source, {last_cts: last_u['timestamp']}, only_cycle=last_cts,
+            )
+            last_u['models'] = models_by_cycle.get(last_cts, [])
+        return [last_u]
+
+    sliced = all_u_rows[bisect_left(u_series['ts'], start_ts):] if start_ts is not None else all_u_rows
+    rows = [dict(r) for r in sliced]
+    if rows:
+        m_series = _get_model_series(conn, source, db_file=db_file, u_series=u_series)
+        cycle_ts = {r['cycle_ts']: r['timestamp'] for r in rows}
+        models_by_cycle = _models_by_cycle_from_tracks(
+            m_series['by_model'], source, cycle_ts, start_ts=start_ts,
+        )
         for r in rows:
-            models = models_by_cycle.get(r['cycle_ts'], [])
-            r['models'] = sorted(models, key=lambda m: m['input_tokens'], reverse=True)
+            r['models'] = models_by_cycle.get(r['cycle_ts'], [])
     return rows
 
 
-# latest_usage() is hit on every dashboard refresh but its answer only
-# changes when the poller writes (every poll_interval). Cache the derived
-# latest row per (db file, source), validated against a cheap fingerprint:
-# row counts catch inserts and prune deletions; the newest raw row catches a
-# same-cycle INSERT OR REPLACE (poller restart within one interval), which
-# leaves count and MAX(cycle_ts) unchanged. In-memory databases are never
-# cached — distinct :memory: connections are indistinguishable by name.
-_latest_cache: dict = {}
+def _latest_source_row(conn: sqlite3.Connection, source: str, db_file: str = None):
+    rows = _derived_source_history(conn, source, with_models=True, latest_only=True, db_file=db_file)
+    return rows[-1] if rows else None
 
 
-def _latest_source_row(conn: sqlite3.Connection, source: str):
-    cursor = conn.cursor()
-    cursor.execute("PRAGMA database_list")
-    db_file = cursor.fetchone()[2]
-
-    cursor.execute("SELECT COUNT(*) FROM usage_history WHERE source=?", (source,))
-    usage_count = cursor.fetchone()[0]
-    if not usage_count:
-        return None
-    cursor.execute("SELECT COUNT(*) FROM model_usage WHERE source=?", (source,))
-    model_count = cursor.fetchone()[0]
-    cursor.execute(
-        "SELECT * FROM usage_history WHERE source=? ORDER BY cycle_ts DESC LIMIT 1", (source,))
-    fingerprint = (usage_count, model_count, tuple(cursor.fetchone()))
-
-    cache_key = (db_file, source) if db_file else None
-    if cache_key:
-        hit = _latest_cache.get(cache_key)
-        if hit and hit[0] == fingerprint:
-            return hit[1]
-
-    rows = _derived_source_history(conn, source, latest_only=True)
-    row = rows[-1] if rows else None
-    if cache_key:
-        _latest_cache[cache_key] = (fingerprint, row)
-    return row
+_BUCKET_STEPS = (1200, 1800, 3600, 7200, 10800, 14400, 21600, 43200, 86400)
+_RAW_TAIL_POINTS = 12
 
 
-def history(conn: sqlite3.Connection, source: str = None, with_models: bool = True, start_ts: int = None) -> list:
+def _choose_bucket_step(min_ts: int, max_ts: int, budget: int) -> int:
+    budget = max(1, budget)
+    for step in _BUCKET_STEPS:
+        if (max_ts // step) - (min_ts // step) + 1 <= budget:
+            return step
+    if budget == 1:
+        return max(86400, max_ts + 1)
+    span = max(0, max_ts - min_ts)
+    raw_step = math.ceil((span + 1) / (budget - 1))
+    step = max(86400, ((raw_step + 86399) // 86400) * 86400)
+    while (max_ts // step) - (min_ts // step) + 1 > budget:
+        step *= 2
+    return step
+
+
+def _bucket_head_rows(head_rows: list, step: int, floor_ts: int = None) -> list:
+    if not head_rows:
+        return []
+    out = []
+    cur_bucket = None
+    group = []
+
+    def _flush(b_ts: int, grp: list) -> dict:
+        last = grp[-1]
+        b = {
+            'id': last.get('id'),
+            'source': last.get('source'),
+            'cycle_ts': b_ts,
+            'timestamp': datetime.fromtimestamp(b_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
+            'bucket_cycles': len(grp),
+        }
+        for f in _USAGE_FIELDS:
+            b[f] = last[f]
+            b[f'delta_{f}'] = sum(r[f'delta_{f}'] for r in grp)
+        if 'models' in last:
+            delta_map = {}
+            for r in grp:
+                for m in r.get('models', ()):
+                    acc = delta_map.setdefault(m['model_name'], {
+                        'delta_messages': 0,
+                        'delta_input_tokens': 0,
+                        'delta_output_tokens': 0,
+                        'delta_cache_read': 0,
+                        'delta_cache_write': 0,
+                        'delta_cost': 0.0,
+                    })
+                    acc['delta_messages'] += m.get('delta_messages', 0)
+                    acc['delta_input_tokens'] += m.get('delta_input_tokens', 0)
+                    acc['delta_output_tokens'] += m.get('delta_output_tokens', 0)
+                    acc['delta_cache_read'] += m.get('delta_cache_read', 0)
+                    acc['delta_cache_write'] += m.get('delta_cache_write', 0)
+                    acc['delta_cost'] += m.get('delta_cost', 0.0)
+            b['models'] = [
+                {**dict(m), **delta_map.get(m['model_name'], {})}
+                for m in last['models']
+            ]
+        return b
+
+    for r in head_rows:
+        b_ts = (r['cycle_ts'] // step) * step
+        if floor_ts is not None and b_ts < floor_ts:
+            b_ts = floor_ts
+        if cur_bucket is None or b_ts == cur_bucket:
+            cur_bucket = b_ts
+            group.append(r)
+        else:
+            out.append(_flush(cur_bucket, group))
+            cur_bucket = b_ts
+            group = [r]
+    if group:
+        out.append(_flush(cur_bucket, group))
+    return out
+
+
+def downsample_history(rows: list, max_points: int = 0, floor_ts: int = None) -> list:
+    """Bucket older history onto a clean UTC time grid while preserving the
+    newest 12 cycles at native resolution (so the header cycle strip and chart
+    tail stay exact), summing `delta_*` inside buckets (no spike loss in Rate
+    mode), and keeping bucket-end cumulative totals (exact Total mode)."""
+    if not rows or not max_points or max_points <= 0 or len(rows) <= max_points:
+        return rows
+
+    tail_len = min(_RAW_TAIL_POINTS, max(1, max_points // 2)) if max_points <= 2 * _RAW_TAIL_POINTS else _RAW_TAIL_POINTS
+    tail_len = min(tail_len, len(rows) - 1)
+    head = rows[:-tail_len] if tail_len > 0 else rows
+    tail = rows[-tail_len:] if tail_len > 0 else []
+    budget = max(1, max_points - len(tail))
+    step = _choose_bucket_step(head[0]['cycle_ts'], head[-1]['cycle_ts'], budget)
+    return _bucket_head_rows(head, step, floor_ts=floor_ts) + [dict(r) for r in tail]
+
+
+def history_by_source(conn: sqlite3.Connection, with_models: bool = False,
+                      start_ts: int = None, max_points: int = 0,
+                      poll_interval: int = 600) -> dict:
+    """Return `{source: rows}` for all registered sources in one call, aligned
+    to a single UTC bucket grid and raw tail cutoff when `max_points > 0`, and
+    including a single pre-window carry-in anchor row when `start_ts` slices a
+    source that has earlier history (so stacked Total charts carry forward
+    paused sources without fetching their old series)."""
+    from source_registry import get_all_names
+    db_file = _db_file_for_conn(conn)
+    sources = get_all_names()
+
+    per_win: dict = {}
+    per_anchor: dict = {}
+    for src in sources:
+        if not with_models:
+            u_series = _get_usage_series(conn, src, db_file=db_file)
+            all_rows = u_series['rows']
+            if start_ts is not None and all_rows:
+                idx = bisect_left(u_series['ts'], start_ts)
+                per_win[src] = all_rows[idx:]
+                per_anchor[src] = dict(all_rows[idx - 1]) if idx > 0 else None
+            else:
+                per_win[src] = all_rows
+                per_anchor[src] = None
+        else:
+            all_rows = _derived_source_history(conn, src, with_models=True, start_ts=None, db_file=db_file)
+            if start_ts is not None and all_rows:
+                idx = bisect_left([r['cycle_ts'] for r in all_rows], start_ts)
+                per_win[src] = all_rows[idx:]
+                per_anchor[src] = all_rows[idx - 1] if idx > 0 else None
+            else:
+                per_win[src] = all_rows
+                per_anchor[src] = None
+
+    need_downsample = (
+        max_points and max_points > 0 and any(
+            len(per_win[s]) + (1 if per_anchor[s] is not None else 0) > max_points
+            for s in sources
+        )
+    )
+    downsampled_applied = False
+    if need_downsample:
+        non_empty = [rows for rows in per_win.values() if rows]
+        if non_empty:
+            global_max_ts = max(rows[-1]['cycle_ts'] for rows in non_empty)
+            has_any_anchor = any(a is not None for a in per_anchor.values())
+            eff_max = max(1, max_points - (1 if has_any_anchor and max_points > 1 else 0))
+            tail_cap = min(_RAW_TAIL_POINTS, max(1, eff_max // 2)) if eff_max <= 2 * _RAW_TAIL_POINTS else _RAW_TAIL_POINTS
+            interval = max(1, poll_interval or 600)
+            tail_cutoff_ts = global_max_ts - (tail_cap - 1) * interval
+
+            per_head = {}
+            per_tail = {}
+            max_tail_seen = 0
+            for src in sources:
+                w = per_win[src]
+                if not w:
+                    per_head[src] = []
+                    per_tail[src] = []
+                    continue
+                split_idx = len(w)
+                while (
+                    split_idx > 0
+                    and (len(w) - split_idx) < tail_cap
+                    and w[split_idx - 1]['cycle_ts'] >= tail_cutoff_ts
+                ):
+                    split_idx -= 1
+                per_head[src] = w[:split_idx]
+                per_tail[src] = [dict(r) for r in w[split_idx:]]
+                if len(per_tail[src]) > max_tail_seen:
+                    max_tail_seen = len(per_tail[src])
+
+            non_empty_heads = [h for h in per_head.values() if h]
+            if non_empty_heads:
+                head_min_ts = min(h[0]['cycle_ts'] for h in non_empty_heads)
+                head_max_ts = max(h[-1]['cycle_ts'] for h in non_empty_heads)
+                budget = max(1, eff_max - max_tail_seen)
+                step = _choose_bucket_step(head_min_ts, head_max_ts, budget)
+                for src in sources:
+                    per_win[src] = _bucket_head_rows(per_head[src], step, floor_ts=start_ts) + per_tail[src]
+                downsampled_applied = True
+
+    out = {}
+    for src in sources:
+        win = per_win[src] if (downsampled_applied or with_models) else [dict(r) for r in per_win[src]]
+        anchor = per_anchor[src]
+        out[src] = ([anchor] + win) if anchor is not None else win
+    return out
+
+
+def _source_window_models(conn: sqlite3.Connection, source: str, db_file: str,
+                          first_cycle_ts: int, last_cycle_ts: int,
+                          tag_source: bool = False) -> list:
+    m_series = _get_model_series(conn, source, db_file=db_file)
+    by_model = m_series['by_model']
+    if not by_model:
+        return []
+    deltas = []
+    for model_name, track in by_model.items():
+        m_ts = track['ts']
+        if not m_ts:
+            continue
+        if m_ts[-1] == last_cycle_ts:
+            last_i = len(m_ts) - 1
+        else:
+            last_i = bisect_left(m_ts, last_cycle_ts)
+            if last_i >= len(m_ts) or m_ts[last_i] != last_cycle_ts:
+                continue
+        first_i = bisect_left(m_ts, first_cycle_ts)
+        if first_i > last_i:
+            continue
+        if first_i == 0 and m_ts[0] > first_cycle_ts:
+            base_msg = base_in = base_out = 0
+            base_cost = 0.0
+        else:
+            base_msg = track['msg'][first_i]
+            base_in = track['inp'][first_i]
+            base_out = track['out'][first_i]
+            base_cost = track['cost'][first_i]
+        dm_msg = max(0, track['msg'][last_i] - base_msg)
+        dm_in = max(0, track['inp'][last_i] - base_in)
+        dm_out = max(0, track['out'][last_i] - base_out)
+        dm_cost = max(0.0, track['cost'][last_i] - base_cost)
+        if dm_msg > 0 or dm_in > 0 or dm_out > 0:
+            entry = {
+                'model_name': model_name,
+                'messages': dm_msg,
+                'input_tokens': dm_in,
+                'output_tokens': dm_out,
+                'cost': dm_cost,
+            }
+            if tag_source:
+                entry['source'] = source
+            deltas.append(entry)
+    deltas.sort(key=lambda m: (m['input_tokens'] + m['output_tokens']), reverse=True)
+    return deltas
+
+
+_OVERVIEW_SUMMARY_FIELDS = ('sessions', 'messages', 'input_tokens', 'output_tokens', 'cache_read')
+
+
+def window_summary(conn: sqlite3.Connection, source: str = None,
+                   range_seconds: int = None) -> dict:
+    """Compute `{ 'overview': dict | None, 'models': list[dict] }` for a time
+    window (`range_seconds` before the newest observation, or all-time when
+    `range_seconds is None`), matching `frontend/js/derive.js` without
+    transferring per-cycle model histories over the wire."""
+    if range_seconds is None:
+        latest = latest_usage(conn, source=source)
+        if not latest or (source is not None and source not in latest):
+            return {'overview': None, 'models': []}
+        overview = {f: 0 for f in _OVERVIEW_SUMMARY_FIELDS}
+        models = []
+        for src, src_data in latest.items():
+            for f in _OVERVIEW_SUMMARY_FIELDS:
+                overview[f] += (src_data.get(f) or 0)
+            for m in src_data.get('models', ()):
+                entry = {
+                    'model_name': m['model_name'],
+                    'messages': m.get('messages', 0),
+                    'input_tokens': m.get('input_tokens', 0),
+                    'output_tokens': m.get('output_tokens', 0),
+                    'cost': m.get('cost', 0.0),
+                }
+                if source is None:
+                    entry['source'] = src
+                models.append(entry)
+        models.sort(key=lambda m: (m['input_tokens'] + m['output_tokens']), reverse=True)
+        return {'overview': overview, 'models': models}
+
+    db_file = _db_file_for_conn(conn)
     if source is not None:
-        return _derived_source_history(conn, source, with_models=with_models, start_ts=start_ts)
+        sources = [source]
+    else:
+        from source_registry import get_all_names
+        sources = get_all_names()
+
+    u_map = {src: _get_usage_series(conn, src, db_file=db_file) for src in sources}
+    end_candidates = [s['ts'][-1] for s in u_map.values() if s['ts']]
+    if source is not None:
+        if not end_candidates or len(u_map[source]['rows']) < 2:
+            return {'overview': None, 'models': []}
+    elif not end_candidates:
+        return {'overview': {f: 0 for f in _OVERVIEW_SUMMARY_FIELDS}, 'models': []}
+
+    cutoff_ts = max(end_candidates) - range_seconds
+    overview = {f: 0 for f in _OVERVIEW_SUMMARY_FIELDS}
+    models = []
+    for src in sources:
+        u_rows = u_map[src]['rows']
+        u_ts = u_map[src]['ts']
+        if len(u_rows) < 2:
+            continue
+        u_idx = bisect_left(u_ts, cutoff_ts)
+        if len(u_rows) - u_idx < 2:
+            if source is not None:
+                return {'overview': None, 'models': []}
+            continue
+        first, last = u_rows[u_idx], u_rows[-1]
+        for f in _OVERVIEW_SUMMARY_FIELDS:
+            overview[f] += max(0, last[f] - first[f])
+        models.extend(_source_window_models(
+            conn, src, db_file, first['cycle_ts'], last['cycle_ts'], tag_source=(source is None),
+        ))
+    models.sort(key=lambda m: (m['input_tokens'] + m['output_tokens']), reverse=True)
+    return {'overview': overview, 'models': models}
+
+
+def history(conn: sqlite3.Connection, source: str = None, with_models: bool = True,
+            start_ts: int = None, max_points: int = 0) -> list:
+    if source is not None:
+        rows = _derived_source_history(
+            conn, source, with_models=with_models, start_ts=start_ts, max_points=max_points
+        )
+        if with_models and max_points and max_points > 0:
+            rows = downsample_history(rows, max_points=max_points, floor_ts=start_ts)
+        return rows
 
     # Aggregated view: derive each source, forward-fill cumulative totals
     # across the union of cycles (a source that skipped a cycle hasn't lost
     # usage, so its total carries forward rather than dipping to zero), then
     # sum. Deltas only count cycles where the source actually reported.
     from source_registry import get_all_names
+    db_file = _db_file_for_conn(conn)
     per_source = {}
+    last_totals = {}
     for src in get_all_names():
-        rows = _derived_source_history(conn, src, with_models=with_models, start_ts=start_ts)
-        if rows:
-            per_source[src] = {r['cycle_ts']: r for r in rows}
+        if not with_models and start_ts is not None:
+            u_series = _get_usage_series(conn, src, db_file=db_file)
+            all_rows = u_series['rows']
+            if not all_rows:
+                continue
+            idx = bisect_left(u_series['ts'], start_ts)
+            rows = [dict(r) for r in all_rows[idx:]]
+            init_tot = {f: all_rows[idx - 1][f] for f in _USAGE_FIELDS} if idx > 0 else {f: 0 for f in _USAGE_FIELDS}
+            if rows:
+                per_source[src] = {r['cycle_ts']: r for r in rows}
+                last_totals[src] = init_tot
+            elif idx > 0:
+                per_source[src] = {}
+                last_totals[src] = init_tot
+        else:
+            rows = _derived_source_history(conn, src, with_models=with_models, start_ts=start_ts, db_file=db_file)
+            if rows:
+                per_source[src] = {r['cycle_ts']: r for r in rows}
+                last_totals[src] = {f: 0 for f in _USAGE_FIELDS}
 
     all_cycles = sorted({cts for rows in per_source.values() for cts in rows})
     out = []
-    last_totals = {src: {f: 0 for f in _USAGE_FIELDS} for src in per_source}
     for cts in all_cycles:
         agg = {f: 0 for f in _USAGE_FIELDS}
         agg_delta = {f: 0 for f in _USAGE_FIELDS}
@@ -972,10 +1970,11 @@ def latest_usage(conn: sqlite3.Connection, source: str = None, cycle_ts: int = N
         from source_registry import get_all_names
         sources = get_all_names()
 
+    db_file = _db_file_for_conn(conn) if cycle_ts is None else None
     result = {}
     for src in sources:
         if cycle_ts is None:
-            row = _latest_source_row(conn, src)
+            row = _latest_source_row(conn, src, db_file=db_file)
         else:
             # Historical lookup: needs that cycle's derived row, so no
             # shortcut past the full materialization.
@@ -996,7 +1995,7 @@ def latest_usage(conn: sqlite3.Connection, source: str = None, cycle_ts: int = N
                     'messages': m['delta_messages'],
                     'input_tokens': m['delta_input_tokens'],
                     'output_tokens': m['delta_output_tokens'],
-                    'cost': 0.0,
+                    'cost': m.get('delta_cost', 0.0),
                 }
                 for m in row.get('models', [])
             ]
@@ -1006,7 +2005,8 @@ def latest_usage(conn: sqlite3.Connection, source: str = None, cycle_ts: int = N
 
 # --- Quota ---
 
-def _do_insert_quota(conn, source, cycle_ts, data, plan=None):
+def _do_insert_quota(conn, source, cycle_ts, data, plan=None,
+                     ok: bool = True, error: str | None = None, duration_ms: float = 0.0):
     ts_str = datetime.fromtimestamp(cycle_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
 
     # `_plan` is a scalar sitting next to the nested limit groups, so the loop
@@ -1050,8 +2050,8 @@ def _do_insert_quota(conn, source, cycle_ts, data, plan=None):
     # collection_status row at the data layer, not by caller discipline.
     conn.execute('''
         INSERT OR REPLACE INTO collection_status (source, kind, cycle_ts, timestamp, ok, error, duration_ms)
-        VALUES (?, 'quota', ?, ?, 1, NULL, 0.0)
-    ''', (source, cycle_ts, ts_str))
+        VALUES (?, 'quota', ?, ?, ?, ?, ?)
+    ''', (source, cycle_ts, ts_str, 1 if ok else 0, error, duration_ms))
 
     conn.commit()
 
@@ -1096,56 +2096,57 @@ def _save_quota_row(conn, ts_str, source, cycle_ts, group_name, limit_type, info
 
 def latest_quota(conn: sqlite3.Connection, source: str = None) -> dict:
     cursor = conn.cursor()
-    result = {}
     if source is not None:
         sources = [source]
     else:
         from source_registry import get_all_names
         sources = get_all_names()
+    if not sources:
+        return {}
 
+    result = {}
+    snap_cycles = {}
+    marks = ','.join('?' * len(sources))
+    cursor.execute(f"""
+        SELECT s.*
+        FROM quota_snapshots s
+        JOIN (
+            SELECT source, MAX(cycle_ts) AS max_ts
+            FROM quota_snapshots
+            WHERE source IN ({marks})
+            GROUP BY source
+        ) latest ON s.source = latest.source AND s.cycle_ts = latest.max_ts
+        ORDER BY s.source, s.model_group, s.limit_type
+    """, tuple(sources))
+    for r in cursor.fetchall():
+        src = r['source']
+        snap_cycles[src] = r['cycle_ts']
+        result.setdefault(src, {}).setdefault(r['model_group'], {})[r['limit_type']] = dict(r)
+
+    # Fetch each source's newest plan at or before its snapshot cycle (or newest
+    # overall when no limit rows exist) in one index-backed roundtrip.
+    plan_parts = []
+    plan_params = []
     for src in sources:
-        cursor.execute(
-            "SELECT DISTINCT cycle_ts FROM quota_snapshots WHERE source=? ORDER BY cycle_ts DESC LIMIT 1",
-            (src,)
-        )
-        row = cursor.fetchone()
-        if not row:
-            # No limit rows, but the source may still have reported a plan --
-            # an account with no active meters, or one whose quota read failed
-            # while the plan was still readable. Returning the plan alone keeps
-            # the badge correct instead of dropping the card entirely.
-            cursor.execute(
-                "SELECT plan FROM quota_plans WHERE source=? ORDER BY cycle_ts DESC LIMIT 1",
-                (src,)
+        cts = snap_cycles.get(src)
+        if cts is not None:
+            plan_parts.append(
+                "SELECT source, plan FROM ("
+                "SELECT source, plan FROM quota_plans "
+                "WHERE source=? AND cycle_ts<=? ORDER BY cycle_ts DESC LIMIT 1)"
             )
-            prow = cursor.fetchone()
-            if prow and prow['plan']:
-                result[src] = {'_plan': prow['plan']}
-            continue
-        cts = row['cycle_ts']
-        cursor.execute(
-            "SELECT * FROM quota_snapshots WHERE source=? AND cycle_ts=? ORDER BY model_group, limit_type",
-            (src, cts)
-        )
-        if src not in result:
-            result[src] = {}
-        for r in cursor.fetchall():
-            group = r['model_group']
-            if group not in result[src]:
-                result[src][group] = {}
-            result[src][group][r['limit_type']] = dict(r)
-
-        # The most recent plan at or before this cycle. Falling back to the
-        # newest known plan keeps the badge correct when a cycle recorded
-        # limits but the plan lookup failed that round.
-        cursor.execute(
-            "SELECT plan FROM quota_plans WHERE source=? AND cycle_ts<=?"
-            " ORDER BY cycle_ts DESC LIMIT 1",
-            (src, cts)
-        )
-        prow = cursor.fetchone()
-        if prow and prow['plan']:
-            result[src]['_plan'] = prow['plan']
+            plan_params.extend((src, cts))
+        else:
+            plan_parts.append(
+                "SELECT source, plan FROM ("
+                "SELECT source, plan FROM quota_plans "
+                "WHERE source=? ORDER BY cycle_ts DESC LIMIT 1)"
+            )
+            plan_params.append(src)
+    cursor.execute(" UNION ALL ".join(plan_parts), tuple(plan_params))
+    for prow in cursor.fetchall():
+        if prow['plan']:
+            result.setdefault(prow['source'], {})['_plan'] = prow['plan']
 
     return result
 
@@ -1217,22 +2218,32 @@ def prune(conn: sqlite3.Connection, retention_days: int) -> None:
     cutoff_time = datetime.now(timezone.utc) - timedelta(days=retention_days)
     cutoff_ts = int(cutoff_time.timestamp())
 
-    conn.execute('''
+    c_uh = conn.execute('''
         DELETE FROM usage_history WHERE cycle_ts < :cut AND cycle_ts <> (
             SELECT MAX(cycle_ts) FROM usage_history AS h
             WHERE h.source = usage_history.source AND h.cycle_ts < :cut
         )
     ''', {'cut': cutoff_ts})
-    conn.execute('''
+    c_mu = conn.execute('''
         DELETE FROM model_usage WHERE cycle_ts < :cut AND cycle_ts <> (
             SELECT MAX(cycle_ts) FROM model_usage AS m
-            WHERE m.source = model_usage.source AND m.cycle_ts < :cut
+            WHERE m.source = model_usage.source
+              AND m.model_name = model_usage.model_name
+              AND m.cycle_ts < :cut
+        )
+    ''', {'cut': cutoff_ts})
+    conn.execute('''
+        DELETE FROM quota_plans WHERE cycle_ts < :cut AND cycle_ts <> (
+            SELECT MAX(cycle_ts) FROM quota_plans AS p
+            WHERE p.source = quota_plans.source AND p.cycle_ts < :cut
         )
     ''', {'cut': cutoff_ts})
     conn.execute("DELETE FROM quota_snapshots WHERE cycle_ts < ?", (cutoff_ts,))
     conn.execute("DELETE FROM collection_status WHERE cycle_ts < ?", (cutoff_ts,))
 
     conn.commit()
+    if (c_uh.rowcount or 0) > 0 or (c_mu.rowcount or 0) > 0:
+        clear_caches()
     conn.execute("PRAGMA optimize")
 
 

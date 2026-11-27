@@ -1,7 +1,7 @@
 # Human-readable name shown in dashboard tabs
 display_name: "Antigravity"
 # Chart color in oklch() format
-color: "oklch(0.667 0.183 310)"
+color: "oklch(0.56 0.245 296)"
 
 # Defines how to fetch and parse usage data
 usage:

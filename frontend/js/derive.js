@@ -1,54 +1,59 @@
 import { state } from './state.js';
-import { filterByTimeRange } from './format.js';
+import { filterByTimeRange, rowTimeMs } from './format.js';
 import { getSourceNames } from './sources.js';
+
+const OVERVIEW_FIELDS = ['sessions', 'messages', 'input_tokens', 'output_tokens', 'cache_read'];
+
+// In combined view, align every source's window to the newest observation
+// across all sources so a source that paused weeks ago does not contribute
+// weeks-old usage to a "1d" or "1h" delta.
+function maxCombinedEndMs(history, sourceNames) {
+    let maxEnd = null;
+    for (const name of sourceNames) {
+        const rows = history[name];
+        if (!Array.isArray(rows) || !rows.length) continue;
+        const t = rowTimeMs(rows[rows.length - 1]);
+        if (Number.isFinite(t) && (maxEnd === null || t > maxEnd)) maxEnd = t;
+    }
+    return maxEnd;
+}
 
 export function computeOverviewFromHistory(history, range) {
     if (range === 'all' || !history) return null;
-    function sourceDelta(data) {
+    function sourceDelta(data, refEndMs) {
         if (!data || data.length < 2) return null;
-        const filtered = filterByTimeRange(data, range);
+        const filtered = refEndMs != null
+            ? filterByTimeRange(data, range, refEndMs)
+            : filterByTimeRange(data, range);
         if (filtered.length < 2) return null;
         const first = filtered[0];
         const last = filtered[filtered.length - 1];
-        return {
-            sessions: Math.max(0, (last.sessions || 0) - (first.sessions || 0)),
-            messages: Math.max(0, (last.messages || 0) - (first.messages || 0)),
-            input_tokens: Math.max(0, (last.input_tokens || 0) - (first.input_tokens || 0)),
-            output_tokens: Math.max(0, (last.output_tokens || 0) - (first.output_tokens || 0)),
-            cache_read: Math.max(0, (last.cache_read || 0) - (first.cache_read || 0)),
-        };
+        const delta = {};
+        for (const f of OVERVIEW_FIELDS) delta[f] = Math.max(0, (last[f] || 0) - (first[f] || 0));
+        return delta;
     }
     if (state.currentSource === 'combined') {
         const sourceNames = getSourceNames();
-        const overview = {
-            sessions: 0,
-            messages: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read: 0,
-        };
-        
-        sourceNames.forEach(name => {
-            const delta = sourceDelta(history[name]);
+        const refEndMs = maxCombinedEndMs(history, sourceNames);
+        const overview = Object.fromEntries(OVERVIEW_FIELDS.map(f => [f, 0]));
+        for (const name of sourceNames) {
+            const delta = sourceDelta(history[name], refEndMs);
             if (delta) {
-                overview.sessions += (delta.sessions || 0);
-                overview.messages += (delta.messages || 0);
-                overview.input_tokens += (delta.input_tokens || 0);
-                overview.output_tokens += (delta.output_tokens || 0);
-                overview.cache_read += (delta.cache_read || 0);
+                for (const f of OVERVIEW_FIELDS) overview[f] += delta[f];
             }
-        });
-        
+        }
         return overview;
     }
-    return sourceDelta(history) || null;
+    return sourceDelta(history, null) || null;
 }
 
 export function computeModelsFromHistory(history, range) {
     if (range === 'all' || !history) return null;
-    function sourceModels(data) {
+    function sourceModels(data, refEndMs) {
         if (!data || data.length < 2) return null;
-        const filtered = filterByTimeRange(data, range);
+        const filtered = refEndMs != null
+            ? filterByTimeRange(data, range, refEndMs)
+            : filterByTimeRange(data, range);
         if (filtered.length < 2) return null;
         const last = filtered[filtered.length - 1];
 
@@ -83,8 +88,9 @@ export function computeModelsFromHistory(history, range) {
     if (state.currentSource === 'combined') {
         const combined = [];
         const sourceNames = getSourceNames();
+        const refEndMs = maxCombinedEndMs(history, sourceNames);
         sourceNames.forEach(name => {
-            const models = sourceModels(history[name]);
+            const models = sourceModels(history[name], refEndMs);
             (models || []).forEach(m => {
                 combined.push(Object.assign({}, m, { source: name }));
             });
@@ -93,5 +99,5 @@ export function computeModelsFromHistory(history, range) {
             return ((b.input_tokens || 0) + (b.output_tokens || 0)) - ((a.input_tokens || 0) + (a.output_tokens || 0));
         });
     }
-    return sourceModels(history) || [];
+    return sourceModels(history, null) || [];
 }

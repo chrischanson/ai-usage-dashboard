@@ -24,6 +24,21 @@ _WARNING_CAP = 5  # historical findings stay in 'checks'; 'warnings' only
                    # counter reset from 90 days ago re-floods it forever.
 
 
+def _upsert_unattributed(conn: sqlite3.Connection, source: str, cycle_ts: int,
+                         d_in: int, d_out: int, d_cache: int) -> None:
+    ts_str = datetime.fromtimestamp(cycle_ts, tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    conn.execute(
+        "INSERT INTO model_usage (timestamp, source, cycle_ts, model_name, messages,"
+        " input_tokens, output_tokens, cache_read, cache_write, cost)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?)"
+        " ON CONFLICT(source, cycle_ts, model_name) DO UPDATE SET"
+        "   input_tokens=excluded.input_tokens,"
+        "   output_tokens=excluded.output_tokens,"
+        "   cache_read=excluded.cache_read",
+        (ts_str, source, cycle_ts, 'Unattributed', 0, d_in, d_out, d_cache, 0, 0.0),
+    )
+
+
 def reconcile_model_sums(conn: sqlite3.Connection, source: str = None,
                          cycle_ts: int = None) -> dict:
     """Close the gap between a cycle's source row and its model rows by
@@ -86,17 +101,7 @@ def reconcile_model_sums(conn: sqlite3.Connection, source: str = None,
         if not (d_in or d_out):
             continue
 
-        ts_str = datetime.fromtimestamp(r['cycle_ts'], tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        conn.execute(
-            "INSERT INTO model_usage (timestamp, source, cycle_ts, model_name, messages,"
-            " input_tokens, output_tokens, cache_read, cache_write, cost)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)"
-            " ON CONFLICT(source, cycle_ts, model_name) DO UPDATE SET"
-            "   input_tokens=excluded.input_tokens,"
-            "   output_tokens=excluded.output_tokens,"
-            "   cache_read=excluded.cache_read",
-            (ts_str, r['source'], r['cycle_ts'], 'Unattributed', 0,
-             d_in, d_out, d_cache, 0, 0.0))
+        _upsert_unattributed(conn, r['source'], r['cycle_ts'], d_in, d_out, d_cache)
         repaired += 1
         sources_repaired.add(r['source'])
         attributed += d_in + d_out
@@ -192,17 +197,7 @@ def backfill_unattributed(conn: sqlite3.Connection, sources=None,
         d_in = max(0, (r['s_in'] or 0) - (r['m_in'] or 0))
         d_out = max(0, (r['s_out'] or 0) - (r['m_out'] or 0))
         d_cache = max(0, (r['s_cache'] or 0) - (r['m_cache'] or 0))
-        ts_str = datetime.fromtimestamp(r['cycle_ts'], tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
-        conn.execute(
-            "INSERT INTO model_usage (timestamp, source, cycle_ts, model_name, messages,"
-            " input_tokens, output_tokens, cache_read, cache_write, cost)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)"
-            " ON CONFLICT(source, cycle_ts, model_name) DO UPDATE SET"
-            "   input_tokens=excluded.input_tokens,"
-            "   output_tokens=excluded.output_tokens,"
-            "   cache_read=excluded.cache_read",
-            (ts_str, r['source'], r['cycle_ts'], 'Unattributed', 0,
-             d_in, d_out, d_cache, 0, 0.0))
+        _upsert_unattributed(conn, r['source'], r['cycle_ts'], d_in, d_out, d_cache)
         written += 1
 
     conn.commit()
@@ -330,10 +325,11 @@ def check_integrity(conn: sqlite3.Connection, poll_interval: int = 600, since_cy
     cursor.execute('''
         SELECT h.source, h.cycle_ts,
                h.input_tokens + h.output_tokens AS total,
-               SUM(m.input_tokens + m.output_tokens) AS model_total
+               COALESCE(SUM(m.input_tokens + m.output_tokens), 0) AS model_total
         FROM usage_history h
-        JOIN model_usage m ON m.source = h.source AND m.cycle_ts = h.cycle_ts
+        LEFT JOIN model_usage m ON m.source = h.source AND m.cycle_ts = h.cycle_ts
         WHERE h.cycle_ts > ?
+          AND EXISTS (SELECT 1 FROM model_usage mu WHERE mu.source = h.source)
         GROUP BY h.source, h.cycle_ts
         ORDER BY h.cycle_ts ASC
     ''', (scan_floor,))

@@ -319,6 +319,8 @@ parser, no extra dependency):
 | `USAGE_PORT` | `8000` | Bind port |
 | `USAGE_LOG_LEVEL` | `INFO` | Logging level |
 | `USAGE_CODEX_BIN` | `codex` | Codex CLI for `codex app-server --stdio` quota reads. A bare name resolves on `PATH`, then `~/.local/bin/codex` and `/usr/local/bin/codex`; a path is used as given. Must be set explicitly under systemd — see `install/usage-dashboard.default`. |
+| `USAGE_OPENCODE_BIN` | `opencode` | OpenCode CLI for `opencode stats` usage/cost reads. A bare name resolves on `PATH`, then `~/.opencode/bin/opencode`, `~/.local/bin/opencode`, and `/usr/local/bin/opencode`; a path is used as given. |
+| `USAGE_CODEX_LEGACY_LOGS` | `0` | Opt-in (`1`) for the legacy `~/.codex/logs_*.sqlite` rate-limit scan fallback when App Server is unavailable. |
 | `USAGE_FORCE_MIN_INTERVAL` | `10` | Minimum seconds between live quota collections for one source, however many `?force=true` refreshes arrive. Forced refresh bypasses the read cache, so it is the only route that spawns a subprocess and calls an upstream API on demand; the floor keeps that bounded. Attempts are counted, not just successes, so a failing source cannot be hammered either. |
 
 Invalid values fail fast on load with a clear message.
@@ -459,44 +461,6 @@ and mode changes recompute locally from cached data without extra API calls.
   proxy with auth, or an SSH tunnel / `tailscale serve`, if the network isn't
   fully trusted.
 
-## Publishing to GitHub
-
-This project lives only here, as a subdirectory of the `main` monorepo (Gitea
-`origin` remote). There is no separate on-disk copy for the public GitHub
-release anymore — `~/workspace/ai-usage-dashboard-standalone` was retired on
-2026-07-04 (it had drifted from this copy and needed manual syncing) and later
-deleted outright once its leaked PAT was revoked and nothing else in it was
-worth keeping.
-
-**Don't use `git subtree split` for this** — it carries this subdirectory's
-*full* monorepo history along with it, and that history isn't safe to publish:
-it contains `IMPROVE.md` (references the internal Gitea address and other
-internal-only tracking docs) and, in an old commit, a real `usage.db.bak` with
-actual personal usage data that was later deleted but is still reachable via
-history. A 2026-07-04 audit confirmed no other secrets exist in this
-subdirectory's history, but those two are enough to rule out any
-history-preserving publish method.
-
-Instead, publish as a **fresh, single-commit snapshot** of the current tree,
-with internal-only files stripped, and push over SSH (`git@github.com`, key at
-`~/.ssh/keys/github_omv`, registered on the `chrischanson` GitHub account):
-
-```bash
-SNAP=$(mktemp -d)
-cd ~/workspace/main
-git archive HEAD public_projects/ai-usage-dashboard | tar -x -C "$SNAP" --strip-components=2
-rm "$SNAP/IMPROVE.md"   # internal-only — never publish this file
-cd "$SNAP"
-git init -q -b main && git add -A && git commit -q -m "Sync from internal monorepo: <summary>"
-git remote add github git@github.com:chrischanson/ai-usage-dashboard.git
-git push --force github main:main   # replaces prior history — expected every time
-```
-
-This is a one-way door for a public repo each time (replaces history other
-clones have), so re-run the secrets/internal-reference scan on `$SNAP` before
-pushing if anything beyond routine code changes has landed since the last
-release.
-
 ## Operations & Deployment
 
 - **Start** via `start-stop-daemon` (survives shell exit):
@@ -519,7 +483,7 @@ Two layers, each runnable independently:
    network. Parser fixtures live in `backend/tests/fixtures/`. Install the
    `dev` extra (`pip install -e '.[dev]'`, or `pip install -r
    requirements-dev.txt`) to get `pytest` alongside the pinned runtime deps.
-   311 tests (plus subtests) as of this writing; CI runs this exact suite.
+   361 tests (plus subtests) as of this writing; CI runs this exact suite.
 2. **`verify.py`** — end-to-end verifier covering server health, HTML
    structure, JS functions, CSS rules, all API endpoints, accessibility, and
    regressions (XSS escaping, cache clearing on tab switch, data-relative date

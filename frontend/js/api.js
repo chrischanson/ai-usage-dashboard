@@ -26,14 +26,17 @@ export async function fetchIntegrity() {
     }
 }
 
-export async function fetchLatest() {
+export async function fetchLatest(signal) {
+    const reqSource = state.currentSource;
+    const opts = signal ? { signal } : undefined;
     try {
         let data;
         const deltasParam = state.mode === 'rate' ? '?deltas=true' : '';
-        if (state.currentSource === 'combined') {
-            const resp = await fetch('/api/usage/latest' + deltasParam);
+        if (reqSource === 'combined') {
+            const resp = await fetch('/api/usage/latest' + deltasParam, opts);
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const raw = await resp.json();
+            if (state.currentSource !== reqSource) return true;
             setCadence(raw._meta, null);
             const sourceNames = getSourceNames();
             
@@ -76,11 +79,12 @@ export async function fetchLatest() {
                 return ((b.input_tokens || 0) + (b.output_tokens || 0)) - ((a.input_tokens || 0) + (a.output_tokens || 0));
             });
         } else {
-            const resp = await fetch(`/api/usage/${state.currentSource}/latest` + deltasParam);
+            const resp = await fetch(`/api/usage/${reqSource}/latest` + deltasParam, opts);
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const rawSource = await resp.json();
+            if (state.currentSource !== reqSource) return true;
             setCadence(rawSource._meta, null);
-            data = rawSource[state.currentSource] || rawSource;
+            data = rawSource[reqSource] || rawSource;
             data._modelDeltas = data.model_deltas || [];
             data.models = data.models || [];
             state.latestObservedCycleTs = (data && data.cycle_ts != null) ? data.cycle_ts : null;
@@ -96,10 +100,14 @@ export async function fetchLatest() {
             return true;
         }
         state.cachedLatestOverview = data;
-        renderOverview(data);
+        if (state.timeRange === 'all') {
+            renderOverview(data);
+        }
         return true;
     } catch (e) {
-        console.error('fetchLatest error:', e);
+        if (e && e.name === 'AbortError') return true;
+        if (state.currentSource !== reqSource) return true;
+        console.error('fetchLatest error');
         if (!state.cachedLatestOverview) {
             renderEmptyState('overview');
         }
@@ -110,95 +118,129 @@ export async function fetchLatest() {
     }
 }
 
-export async function fetchHistory() {
+export async function fetchWindowSummary(signal) {
+    const reqSource = state.currentSource;
+    const reqRange = state.timeRange;
+    if (reqRange === 'all') {
+        state.cachedWindowSummary = null;
+        return;
+    }
+    const opts = signal ? { signal } : undefined;
     try {
-        const rangeParam = '?range=' + state.timeRange;
-        if (state.currentSource === 'combined') {
+        const url = reqSource === 'combined'
+            ? '/api/usage/summary?range=' + encodeURIComponent(reqRange)
+            : `/api/usage/${encodeURIComponent(reqSource)}/summary?range=` + encodeURIComponent(reqRange);
+        const resp = await fetch(url, opts);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const summary = await resp.json();
+        if (state.currentSource !== reqSource || state.timeRange !== reqRange) return;
+        state.cachedWindowSummary = summary;
+    } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        if (state.currentSource !== reqSource || state.timeRange !== reqRange) return;
+        state.cachedWindowSummary = null;
+    }
+}
+
+export async function fetchHistory(signal) {
+    const reqSource = state.currentSource;
+    const reqRange = state.timeRange;
+    const opts = signal ? { signal } : undefined;
+    try {
+        const rangeParam = '?range=' + encodeURIComponent(reqRange) + '&max_points=400';
+        if (reqSource === 'combined') {
             const sourceNames = getSourceNames();
-            const results = await Promise.allSettled(
-                sourceNames.map(name => fetch(`/api/usage/${name}/history` + rangeParam))
-            );
-
-            const parsedResults = await Promise.all(results.map(async (res) => {
-                if (res.status === 'fulfilled' && res.value.ok) {
-                    try { return await res.value.json(); } catch (_) {}
-                }
-                return [];
-            }));
-
-            const historyData = {};
-            sourceNames.forEach((name, i) => {
-                historyData[name] = parsedResults[i] || [];
-            });
-
-            if (sourceNames.length > 0) {
-                const sets = sourceNames.map(name => new Set(historyData[name].map(d => d.timestamp)));
-                const firstSet = sets[0];
-                let latestTs = null;
-                for (const ts of firstSet) {
-                    if (sets.every(set => set.has(ts))) {
-                        if (latestTs === null || ts > latestTs) {
-                            latestTs = ts;
-                        }
+            let historyBySource = null;
+            try {
+                const batchResp = await fetch('/api/usage/history' + rangeParam + '&by_source=true', opts);
+                if (batchResp.ok) {
+                    const parsed = await batchResp.json();
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        historyBySource = parsed;
                     }
                 }
-
-                if (latestTs !== null) {
-                    state.latestCompleteTimestamp = latestTs;
-                    sourceNames.forEach(name => {
-                        historyData[name] = historyData[name].filter(d => d.timestamp <= latestTs);
-                    });
-                } else {
-                    sourceNames.forEach(name => {
-                        historyData[name] = [];
-                    });
-                }
+            } catch (err) {
+                if (err && err.name === 'AbortError') return;
             }
+
+            if (!historyBySource) {
+                const results = await Promise.allSettled(
+                    sourceNames.map(name => fetch(`/api/usage/${name}/history` + rangeParam, opts))
+                );
+
+                const parsedResults = await Promise.all(results.map(async (res) => {
+                    if (res.status === 'fulfilled' && res.value.ok) {
+                        try { return await res.value.json(); } catch (_) {}
+                    }
+                    return [];
+                }));
+                historyBySource = {};
+                sourceNames.forEach((name, i) => {
+                    historyBySource[name] = parsedResults[i] || [];
+                });
+            }
+            if (state.currentSource !== reqSource || state.timeRange !== reqRange) return;
+
+            const historyData = {};
+            let latestTs = null;
+            sourceNames.forEach((name) => {
+                const rows = Array.isArray(historyBySource[name]) ? historyBySource[name] : [];
+                historyData[name] = rows;
+                if (rows.length > 0) {
+                    const lastRowTs = rows[rows.length - 1].timestamp;
+                    if (lastRowTs && (latestTs === null || lastRowTs > latestTs)) {
+                        latestTs = lastRowTs;
+                    }
+                }
+            });
+            // Keep each source's full series intact rather than intersecting
+            // timestamps across sources: an unconfigured or paused source has
+            // fewer/older points, and intersecting wiped or froze every active
+            // source's chart. charts.js forward-fills cumulative totals across
+            // the unified timeline instead.
+            state.latestCompleteTimestamp = latestTs;
 
             state.cachedHistory = historyData;
             renderHistoryChart(state.cachedHistory);
         } else {
-            const resp = await fetch(`/api/usage/${state.currentSource}/history` + rangeParam);
+            const resp = await fetch(`/api/usage/${reqSource}/history` + rangeParam, opts);
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             let data = await resp.json();
-            // Note: latestCompleteTimestamp is a combined-view concept (the
-            // last cycle where every source reported, so the summed total
-            // isn't understated by a lagging source) and must not be
-            // applied here — this is a single source's own chart, so it
-            // should show all of that source's own data regardless of
-            // whether any other source reported at the same instant. A
-            // stalled source used to freeze every other source's view at
-            // its last-good timestamp until it recovered.
+            if (state.currentSource !== reqSource || state.timeRange !== reqRange) return;
             state.cachedHistory = (data && data.length > 0) ? data : [];
             renderHistoryChart(state.cachedHistory);
         }
     } catch (e) {
-        console.error('fetchHistory error:', e);
+        if (e && e.name === 'AbortError') return;
+        console.error('fetchHistory error');
     }
 }
 
 export async function fetchQuota(force = false) {
+    const reqSource = state.currentSource;
     try {
         let url = '/api/quota/latest';
-        if (state.currentSource !== 'combined') {
-            url = `/api/quota/${state.currentSource}/latest`;
+        if (reqSource !== 'combined') {
+            url = `/api/quota/${reqSource}/latest`;
         }
         if (force) {
             url += (url.includes('?') ? '&' : '?') + 'force=true';
         }
         const titleEl = document.getElementById('quota-title');
         if (titleEl) {
-            if (state.currentSource === 'combined') {
+            if (reqSource === 'combined') {
                 titleEl.textContent = 'Quota Limits';
             } else {
-                titleEl.textContent = `${getSourceDisplayName(state.currentSource)} Quota Limits`;
+                titleEl.textContent = `${getSourceDisplayName(reqSource)} Quota Limits`;
             }
         }
         const resp = await fetch(url);
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const data = await resp.json();
+        if (state.currentSource !== reqSource) return;
         renderQuota(data, state.currentSource);
     } catch (e) {
+        if (state.currentSource !== reqSource) return;
         console.error('fetchQuota error:', e);
         const container = document.getElementById('quota-cards');
         if (container) {

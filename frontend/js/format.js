@@ -7,16 +7,19 @@ export function clampPct(value) {
 }
 
 export function formatNum(n) {
-    if (n == null) return '--';
-    if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + 'M';
-    if (n >= 1_000)     return (n / 1_000).toFixed(1) + 'K';
-    return Math.round(n).toLocaleString();
+    if (n == null || !Number.isFinite(Number(n))) return '--';
+    const v = Number(n);
+    if (v >= 1_000_000_000) return (v / 1_000_000_000).toFixed(2) + 'B';
+    if (v >= 1_000_000)     return (v / 1_000_000).toFixed(2) + 'M';
+    if (v >= 1_000)         return (v / 1_000).toFixed(1) + 'K';
+    return Math.round(v).toLocaleString('en-US');
 }
 
 export function formatCost(n) {
-    if (n == null || n === 0) return '--';
-    if (n < 0.01) return '<$0.01';
-    return '$' + n.toFixed(2);
+    if (n == null || n === 0 || !Number.isFinite(Number(n))) return '--';
+    const v = Number(n);
+    if (v < 0.01) return '<$0.01';
+    return '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export function formatModelName(name, source) {
@@ -56,15 +59,25 @@ export function parseTs(ts) {
     return isNaN(d) ? null : d;
 }
 
-export function filterByTimeRange(data, range) {
+export function rowTimeMs(row) {
+    if (typeof row?.cycle_ts === 'number' && row.cycle_ts > 0) return row.cycle_ts * 1000;
+    const d = parseTs(row?.timestamp);
+    return d ? d.getTime() : NaN;
+}
+
+export const RANGE_MS = {
+    '1h': 3600000, '6h': 21600000,
+    '1d': 86400000, '1w': 604800000, '1m': 2592000000, '3m': 7776000000,
+};
+
+export function filterByTimeRange(data, range, referenceEndMs) {
     if (!Array.isArray(data) || range === 'all' || !data.length) return data;
-    const lastTsVal = parseTs(data[data.length - 1].timestamp);
-    if (!lastTsVal) return data;
-    const dataEnd = lastTsVal.getTime();
-    const ms = {
-        '1h': 3600000, '6h': 21600000,
-        '1d': 86400000, '1w': 604800000, '1m': 2592000000, '3m': 7776000000
-    }[range] || 86400000;
+    let dataEnd = referenceEndMs;
+    if (!Number.isFinite(dataEnd)) {
+        dataEnd = rowTimeMs(data[data.length - 1]);
+        if (!Number.isFinite(dataEnd)) return data;
+    }
+    const ms = RANGE_MS[range] || 86400000;
     const cutoff = dataEnd - ms;
 
     // Binary search for the first element >= cutoff (since input is pre-sorted)
@@ -74,8 +87,8 @@ export function filterByTimeRange(data, range) {
 
     while (low <= high) {
         const mid = Math.floor((low + high) / 2);
-        const midTs = parseTs(data[mid].timestamp);
-        if (midTs && midTs.getTime() >= cutoff) {
+        const midMs = rowTimeMs(data[mid]);
+        if (Number.isFinite(midMs) && midMs >= cutoff) {
             resultIdx = mid;
             high = mid - 1;
         } else {
@@ -85,6 +98,8 @@ export function filterByTimeRange(data, range) {
     return data.slice(resultIdx);
 }
 
+const dtfMobile = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+const dtfDesktop = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const labelCache = new Map();
 export function formatLabel(ts) {
     const isMobile = window.innerWidth <= 640;
@@ -94,12 +109,8 @@ export function formatLabel(ts) {
 
     const dt = parseTs(ts);
     if (!dt) return ts;
-    let formatted;
-    if (isMobile) {
-        formatted = dt.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-    } else {
-        formatted = dt.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    }
+    const formatted = isMobile ? dtfMobile.format(dt) : dtfDesktop.format(dt);
+    if (labelCache.size >= 4000) labelCache.clear();
     labelCache.set(cacheKey, formatted);
     return formatted;
 }

@@ -157,10 +157,16 @@ class DerivationTest(unittest.TestCase):
         record_observation(self.conn, 'codex', 1600, _result(1699, models=m2))
         rows = history(self.conn, 'codex')
         models_last = {m['model_name']: m for m in rows[-1]['models']}
+        # gpt-5 seen at baseline cycle 1000 contributes 0 there, +600 at 1600;
+        # o3 newly appearing after baseline (1600 > 1000) within source growth
+        # (1000 -> 1699) preserves its 99-token initial delta so model sums match.
+        models_first = {m['model_name']: m for m in rows[0]['models']}
+        self.assertEqual(models_first['gpt-5']['input_tokens'], 0)
         self.assertEqual(models_last['gpt-5']['input_tokens'], 600)
         self.assertEqual(models_last['gpt-5']['delta_input_tokens'], 600)
-        # o3 first seen at second cycle -> contributes zero
-        self.assertEqual(models_last['o3']['input_tokens'], 0)
+        self.assertEqual(models_last['o3']['input_tokens'], 99)
+        self.assertEqual(models_last['o3']['delta_input_tokens'], 99)
+        self.assertEqual(rows[-1]['input_tokens'], 699)
 
     def test_latest_usage_matches_history_tail(self):
         record_observation(self.conn, 'codex', 1000, _result(1000))

@@ -68,10 +68,10 @@ installs the package and `pytest` together instead of `requirements.txt`.
 
 | Source | Usage | Quota |
 |---|---|---|
-| **AGY (Antigravity)** | Local conversation `.db` protobuf blobs | Cloud Code RPC + `loadCodeAssist` |
+| **AGY (Antigravity)** | Local conversation `.db` protobuf blobs | Cloud Code OAuth / local RPC / `agy` CLI + `loadCodeAssist` |
 | **Claude (Claude Code)** | Local `~/.claude/projects/**/*.jsonl` transcripts | Anthropic OAuth usage API (`~/.claude/.credentials.json`) |
-| **OpenCode CLI** | `opencode stats --models` subprocess | Same subprocess (total cost) |
-| **Codex CLI (OpenAI)** | `~/.codex/state_5.sqlite` threads | JWT plan + a short-lived `codex app-server --stdio` session (`account/rateLimits/read`) |
+| **OpenCode CLI** | `~/.local/share/opencode/opencode.db` (`opencode stats --models --all --json` fallback) | Cached SQLite/subprocess total cost |
+| **Codex CLI (OpenAI)** | `~/.codex/state_*.sqlite` + rollout JSONL transcripts | Rollout `rate_limits` + `codex app-server --stdio` + JWT plan |
 
 Every source is **optional and isolated** — if a source is absent or fails, the rest of the dashboard keeps working.
 
@@ -117,6 +117,8 @@ All settings via environment variables (all have sensible defaults):
 | `USAGE_PORT` | `8000` | Bind port |
 | `USAGE_LOG_LEVEL` | `INFO` | Logging level |
 | `USAGE_CODEX_BIN` | `codex` | Codex CLI used for `codex app-server --stdio` quota reads. A bare name is resolved on `PATH`, then probed at `~/.local/bin/codex` and `/usr/local/bin/codex`; a path (containing `/`) is used as given. |
+| `USAGE_OPENCODE_BIN` | `opencode` | OpenCode CLI used for `opencode stats` usage and cost reads. A bare name is resolved on `PATH`, then probed at `~/.opencode/bin/opencode`, `~/.local/bin/opencode`, and `/usr/local/bin/opencode`; a path is used as given. |
+| `USAGE_CODEX_LEGACY_LOGS` | `0` | Set to `1` to enable the deprecated `~/.codex/logs_*.sqlite` scan fallback when `codex app-server --stdio` is unavailable. |
 | `USAGE_FORCE_MIN_INTERVAL` | `10` | Minimum seconds between live quota collections for one source, however many `?force=true` refreshes arrive. Forced refresh bypasses the read cache, so it is the only route that spawns a subprocess and calls an upstream API on demand; the floor keeps that bounded. Attempts are counted, not just successes, so a failing source cannot be hammered either. |
 
 **Security note:** there is no authentication on any route, but the default bind is
@@ -125,13 +127,12 @@ this deliberately — e.g. `USAGE_HOST=0.0.0.0` to make it LAN/tailnet-reachable
 you have a reason to, and put something in front of it (an SSH tunnel or `tailscale
 serve`) if the network isn't fully trusted.
 
-**Codex CLI under systemd:** the official Codex installer puts the binary in
-`~/.local/bin`, which a systemd unit does not inherit on `PATH`. Set `USAGE_CODEX_BIN`
-explicitly to the full path in `/etc/default/usage-dashboard` (template at
-`install/usage-dashboard.default`) and run `systemctl restart usage-dashboard` after
-changing it — without this, Codex quota degrades to plan-only. `USAGE_NETWORK_TIMEOUT`
-also bounds the whole Codex App Server session (spawn, initialize, and the quota read
-together), not just plain network calls.
+**Codex & OpenCode CLIs under systemd:** official installers put binaries in
+`~/.local/bin` or `~/.opencode/bin`, which a systemd unit does not inherit on `PATH`. Set
+`USAGE_CODEX_BIN` and `USAGE_OPENCODE_BIN` explicitly in `/etc/default/usage-dashboard`
+(template at `install/usage-dashboard.default`) and run `systemctl restart usage-dashboard`
+after changing them. `USAGE_NETWORK_TIMEOUT` also bounds the whole Codex App Server
+session (spawn, initialize, and the quota read together), not just plain network calls.
 
 ---
 
@@ -178,7 +179,7 @@ Full design decisions: [DESIGN.md](DESIGN.md)
 # 328-check integration suite
 PYTHONPATH=backend python3 verify.py
 
-# 311 unit tests (plus subtests) — install the dev extra first
+# 361 unit tests (plus subtests) — install the dev extra first
 pip install -e '.[dev]'   # or: pip install -r requirements-dev.txt
 PYTHONPATH=backend python3 -m pytest -q backend/tests
 ```
@@ -193,12 +194,15 @@ ChatGPT/Codex account.
 
 ```
 backend/          FastAPI server, parsers, poller, DB layer, integrity monitor
+  providers/      Declarative YAML provider definitions + custom adapter scripts
 frontend/
   index.html      Page shell
   index.css       Design tokens, @layer cascade, responsive layout (container queries)
   fonts/          6 self-hosted IBM Plex woff2 files (OFL)
   js/
     main.js       Wiring, event handlers, refresh loop
+    theme-init.js Early theme application before first paint
+    sources.js    Dynamic source tab/token/badge loader from /api/sources
     state.js      Single mutable state object + constants
     api.js        All fetches
     format.js     Pure formatters

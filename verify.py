@@ -87,7 +87,18 @@ if os.path.exists(pid_path):
     if pid.isdigit() and os.path.isdir(f'/proc/{pid}'):
         ok(f'Server running (PID {pid})')
     else:
-        fail(f'PID file at {pid_path} but process {pid} not running')
+        import subprocess as _sp
+        try:
+            _svc_pid = _sp.check_output(
+                ['systemctl', 'show', '-p', 'MainPID', '--value', 'usage-dashboard'],
+                text=True, timeout=2, stderr=_sp.DEVNULL,
+            ).strip()
+        except Exception:
+            _svc_pid = ''
+        if _svc_pid.isdigit() and int(_svc_pid) > 0 and os.path.isdir(f'/proc/{_svc_pid}'):
+            ok(f'Server running via systemd (PID {_svc_pid})')
+        else:
+            fail(f'PID file at {pid_path} but process {pid} not running')
 else:
     fail(f'PID file {pid_path} not found')
 
@@ -1009,12 +1020,12 @@ except ImportError as e:
 # data exists for the checks above, but this check specifically wants to
 # verify graceful degradation when the binary is genuinely absent.
 try:
+    import parsers.opencode as _oc_mod
     ocp = OpenCodeParser(timeout=1)
-    real_path = os.pathsep.join(
-        p for p in os.environ.get('PATH', '').split(os.pathsep) if '.ci_mocks' not in p
-    )
     old_path = os.environ.get('PATH', '')
-    os.environ['PATH'] = real_path
+    old_fb = _oc_mod._BIN_FALLBACKS
+    os.environ['PATH'] = ''
+    _oc_mod._BIN_FALLBACKS = ()
     try:
         ocp.parse()
         fail('OpenCodeParser.parse() should raise SourceUnavailable when opencode not found')
@@ -1024,6 +1035,7 @@ try:
         pass  # Could also be FileNotFoundError wrapped
     finally:
         os.environ['PATH'] = old_path
+        _oc_mod._BIN_FALLBACKS = old_fb
 except ImportError as e:
     fail(f'SourceUnavailable test: {e}')
 

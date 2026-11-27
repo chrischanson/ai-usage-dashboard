@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from parsers.base import Parser, ParserResult, ModelUsage, SourceUnavailable
 from parsers import OpenCodeParser, AgyParser, CodexParser, ClaudeParser
 from parsers.agy import _db_fingerprint
+from parsers.claude import _FILE_CACHE as _CLAUDE_FILE_CACHE
 from setup_mock_sources import build_agy_protobuf
 
 
@@ -88,20 +89,14 @@ class TestSourceUnavailable(unittest.TestCase):
             self.assertEqual(str(e), "test error")
 
     def test_raised_when_source_missing(self):
-        # OpenCodeParser should raise on missing binary. Strip the CI mock
-        # bin dir (see setup_mock_sources.py) from PATH for this one check —
-        # it's added globally so the *server* has usage data to report, but
-        # this test specifically wants opencode genuinely absent.
+        # OpenCodeParser should raise on missing binary when neither PATH nor
+        # fallback install locations contain `opencode`.
+        import parsers.opencode as oc_mod
         parser = OpenCodeParser(timeout=1)
-        old_path = os.environ.get('PATH', '')
-        os.environ['PATH'] = os.pathsep.join(
-            p for p in old_path.split(os.pathsep) if '.ci_mocks' not in p
-        )
-        try:
+        with mock.patch.dict(os.environ, {'PATH': ''}, clear=False), \
+             mock.patch.object(oc_mod, '_BIN_FALLBACKS', ()):
             with self.assertRaises(SourceUnavailable):
                 parser.parse()
-        finally:
-            os.environ['PATH'] = old_path
 
     def test_raised_when_agy_dbs_missing(self):
         parser = AgyParser(conv_dir='/nonexistent/path', ide_conv_dir='/nonexistent/path')
@@ -320,7 +315,10 @@ class TestClaudeParserCaching(unittest.TestCase):
         self.assertEqual(result2.input_tokens, 607)
         self.assertEqual(result2.messages, 3)
 
-    def test_deleted_file_drops_from_cache_and_totals(self):
+    def test_deleted_file_drops_from_cache_but_not_totals(self):
+        # Claude Code's cleanupPeriodDays deletes old transcripts. The cache
+        # entry goes, but the usage it recorded still happened: it moves into
+        # the retired bucket so the lifetime counters never go backwards.
         parser = ClaudeParser(projects_dir=self.tmpdir)
         parser.parse()
 
@@ -329,8 +327,100 @@ class TestClaudeParserCaching(unittest.TestCase):
         self._write(other_path, [_claude_assistant_line('msg-2', 'req-2', 10, 5)])
 
         result = parser.parse()
-        self.assertEqual(result.input_tokens, 10)
-        self.assertEqual(result.sessions, 1)
+        self.assertNotIn(self.session_path, _CLAUDE_FILE_CACHE[self.tmpdir])
+        self.assertEqual(result.input_tokens, 110)
+        self.assertEqual(result.messages, 2)
+        self.assertEqual(result.sessions, 2)
+
+
+class TestClaudeParserRetention(unittest.TestCase):
+    """Transcript cleanup must not read as usage going backwards."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        _CLAUDE_FILE_CACHE.pop(self.tmpdir, None)
+
+    def _write(self, name, entries, mode='w', mtime=None):
+        path = os.path.join(self.tmpdir, name)
+        with open(path, mode) as f:
+            for entry in entries:
+                f.write(json.dumps(entry) + '\n')
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def _cycle(self, state):
+        """One poll cycle: a fresh parser fed state that went through JSON,
+        exactly as the poller persists it in meta."""
+        parser = ClaudeParser(projects_dir=self.tmpdir)
+        parser.state = json.loads(json.dumps(state)) if state is not None else None
+        result = parser.parse()
+        return result, result.state
+
+    def test_first_cycle_matches_on_disk_totals(self):
+        self._write('a.jsonl', [_claude_assistant_line('m1', 'r1', 100, 50)])
+        result, state = self._cycle(None)
+        self.assertEqual((result.input_tokens, result.output_tokens), (100, 50))
+        self.assertIsInstance(state, dict)
+
+    def test_cleanup_with_concurrent_new_usage_is_monotonic(self):
+        old = self._write('old.jsonl', [_claude_assistant_line('m1', 'r1', 1000, 500),
+                                        _claude_assistant_line('m2', 'r2', 1000, 500)])
+        live = self._write('live.jsonl', [_claude_assistant_line('m3', 'r3', 10, 5)])
+        r1, state = self._cycle(None)
+
+        # The old transcript ages out in the same window as new activity.
+        os.remove(old)
+        self._write('live.jsonl', [_claude_assistant_line('m4', 'r4', 20, 8)], mode='a')
+        r2, state = self._cycle(state)
+
+        self.assertEqual(r2.input_tokens, r1.input_tokens + 20)
+        self.assertEqual(r2.output_tokens, r1.output_tokens + 8)
+        self.assertEqual(r2.messages, r1.messages + 1)
+        self.assertEqual(r2.sessions, r1.sessions)
+
+        # Retirement happens once; later cycles don't re-add it.
+        r3, state = self._cycle(state)
+        self.assertEqual(r3.input_tokens, r2.input_tokens)
+        self.assertEqual(r3.sessions, r2.sessions)
+        self.assertTrue(os.path.exists(live))
+
+    def test_model_breakdown_keeps_retired_models(self):
+        line = _claude_assistant_line('m1', 'r1', 300, 100)
+        line['message']['model'] = 'claude-retired-model'
+        old = self._write('old.jsonl', [line])
+        self._write('new.jsonl', [_claude_assistant_line('m2', 'r2', 10, 5)])
+        _, state = self._cycle(None)
+
+        os.remove(old)
+        r, _ = self._cycle(state)
+        by_model = {m.model_name: m for m in r.models}
+        self.assertEqual(by_model['claude-retired-model'].input_tokens, 300)
+        self.assertEqual(sum(m.input_tokens for m in r.models), r.input_tokens)
+
+    def test_deleting_forked_parent_does_not_double_count(self):
+        # A fork copies its parent's history; the parent (older) is the one
+        # cleanup deletes. The shared message must still count exactly once.
+        shared = _claude_assistant_line('shared', 'rs', 500, 200)
+        parent = self._write('parent.jsonl', [shared], mtime=1_000_000)
+        self._write('fork.jsonl', [shared, _claude_assistant_line('f1', 'rf', 5, 1)],
+                    mtime=2_000_000)
+        r1, state = self._cycle(None)
+        self.assertEqual(r1.input_tokens, 505)
+
+        os.remove(parent)
+        r2, _ = self._cycle(state)
+        self.assertEqual(r2.input_tokens, 505)
+        self.assertEqual(r2.messages, 2)
+
+    def test_unrecognised_state_is_ignored(self):
+        self._write('a.jsonl', [_claude_assistant_line('m1', 'r1', 100, 50)])
+        r, state = self._cycle({'something': 'else'})
+        self.assertEqual(r.input_tokens, 100)
+        self.assertEqual(state['version'], 1)
 
 
 def _write_agy_db(path, input_tokens, output_tokens, cache_read, model, idx=0):
@@ -451,9 +541,10 @@ class TestAgyParserCaching(unittest.TestCase):
             self.assertTrue(os.path.exists(wal_db + '-wal'))
 
             result2 = parser.parse()
-            # wal_conv.db's usage grows from 1000 to 9000 (max per row, not
-            # summed); conv1.db from setUp is unchanged at 1000.
-            self.assertEqual(result2.input_tokens, 9000 + 1000)
+            # wal_conv.db's per-turn rows (idx=0: 1000, idx=1: 9000) sum to
+            # 10,000 across 2 messages; conv1.db from setUp is unchanged at 1000.
+            self.assertEqual(result2.input_tokens, 10000 + 1000)
+            self.assertEqual(result2.messages, 2 + 1)
         finally:
             writer.close()
 
@@ -528,6 +619,33 @@ class TestAgyParserCumulative(unittest.TestCase):
         self.assertEqual(res4.input_tokens, 350)
         self.assertEqual(res4.sessions, 2)
         self.assertEqual(res4.messages, 2)
+
+    def test_multi_turn_smaller_subsequent_turn_and_model_switch(self):
+        conv = os.path.join(self.conv_dir, 'multi.db')
+        _write_agy_db(conv, input_tokens=1000, output_tokens=300, cache_read=0,
+                      model='Gemini 4 Hydrogen (High)', idx=0)
+        parser = AgyParser(conv_dir=self.conv_dir, ide_conv_dir=self.ide_dir, db_path=self.db_path)
+        r1 = parser.parse()
+        self.assertEqual(r1.sessions, 1)
+        self.assertEqual(r1.messages, 1)
+        self.assertEqual(r1.input_tokens, 1000)
+
+        # Turn 2 has FEWER input tokens (400 < 1000) and switches models.
+        _write_agy_db(conv, input_tokens=400, output_tokens=120, cache_read=900,
+                      model='Gemini 4 Carbon (High)', idx=1)
+        import time
+        os.utime(conv, (time.time() + 5, time.time() + 5))
+        r2 = parser.parse()
+        self.assertEqual(r2.sessions, 1)
+        self.assertEqual(r2.messages, 2)
+        self.assertEqual(r2.input_tokens, 1400)
+        self.assertEqual(r2.output_tokens, 420)
+        self.assertEqual(r2.cache_read, 900)
+        by_m = {m.model_name: m for m in r2.models}
+        self.assertEqual(by_m['Gemini 4 Hydrogen (High)'].input_tokens, 1000)
+        self.assertEqual(by_m['Gemini 4 Hydrogen (High)'].messages, 1)
+        self.assertEqual(by_m['Gemini 4 Carbon (High)'].input_tokens, 400)
+        self.assertEqual(by_m['Gemini 4 Carbon (High)'].messages, 1)
 
 
 class TestSourceRegistry(unittest.TestCase):

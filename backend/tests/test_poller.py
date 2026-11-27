@@ -125,6 +125,55 @@ class TestPollerRunOnce(unittest.TestCase):
         self.assertEqual(row['ok'], 0)
         self.assertEqual(row['error'], 'RuntimeError')
 
+    def test_claude_transcript_cleanup_is_not_a_counter_decrease(self):
+        # End to end: real ClaudeParser through the poller, with the state
+        # persisted in meta between cycles. Deleting an old transcript must
+        # leave the stored series monotonic and the integrity check clean.
+        import json
+        import shutil
+        import tempfile
+        from parsers.claude import ClaudeParser, _FILE_CACHE
+        from integrity import check_integrity
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(_FILE_CACHE.pop, tmp, None)
+
+        def line(mid, i, o):
+            return json.dumps({'type': 'assistant', 'requestId': mid, 'message': {
+                'id': mid, 'model': 'claude-x',
+                'usage': {'input_tokens': i, 'output_tokens': o}}}) + '\n'
+
+        old = os.path.join(tmp, 'old.jsonl')
+        with open(old, 'w') as f:
+            f.write(line('a', 1000, 400) + line('b', 1000, 400))
+        live = os.path.join(tmp, 'live.jsonl')
+        with open(live, 'w') as f:
+            f.write(line('c', 10, 4))
+
+        entry = MagicMock()
+        entry.parser.side_effect = lambda: ClaudeParser(projects_dir=tmp)
+        entry.quota_collector = None
+
+        interval = self.cfg.poll_interval
+        # Recent timestamps: anything near the epoch would be pruned by
+        # retention at the end of run_once.
+        import time as _time
+        base = (int(_time.time()) // interval - 2) * interval
+        with patch('poller.time.time', return_value=base):
+            self._run_once_with({'claude': entry})
+        os.remove(old)
+        with open(live, 'a') as f:
+            f.write(line('d', 20, 8))
+        with patch('poller.time.time', return_value=base + interval):
+            self._run_once_with({'claude': entry})
+
+        rows = self.conn.execute(
+            "SELECT input_tokens, messages FROM usage_history WHERE source='claude' "
+            "ORDER BY cycle_ts").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(2010, 3), (2030, 4)])
+        self.assertEqual(check_integrity(self.conn, interval)['checks']['counter_resets'], [])
+
 
 class TestPollerLockGuard(unittest.TestCase):
     """A second Poller pointed at the same db_path must never run a

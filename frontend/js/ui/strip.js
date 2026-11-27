@@ -97,7 +97,7 @@ export function render(history) {
     const newest = cadence.latestCycleTs;
 
     if (!newest) {
-        ticksEl.innerHTML = '';
+        ticksEl.replaceChildren();
         setSummary('Waiting for the first poll.');
         return;
     }

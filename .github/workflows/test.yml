@@ -33,13 +33,14 @@ jobs:
         cd backend
         PYTHONPATH=. nohup python3 -m main > /dev/null 2>&1 &
         echo $! > /tmp/dashboard.pid
-        for i in $(seq 1 20); do
-          if curl -sf http://127.0.0.1:8000/health > /dev/null 2>&1; then
+        for i in $(seq 1 30); do
+          if curl -sf http://127.0.0.1:8000/ready > /dev/null 2>&1 && \
+             curl -sf http://127.0.0.1:8000/api/quota/latest | python3 -c "import json, sys; d = json.load(sys.stdin); sys.exit(0 if 'opencode' in d and 'codex' in d else 1)" 2>/dev/null; then
             echo "Server ready (PID $(cat /tmp/dashboard.pid))"
             break
           fi
-          if [ "$i" = 20 ]; then
-            echo "Server failed to start"; exit 1
+          if [ "$i" = 30 ]; then
+            echo "Server failed to become ready"; exit 1
           fi
           sleep 1
         done

@@ -1,17 +1,11 @@
 def collect(**kwargs):
     from opencode_quota import fetch_opencode_cost
-    return fetch_opencode_cost()
+    return fetch_opencode_cost(
+        subprocess_timeout=kwargs.get('subprocess_timeout'),
+        opencode_bin=kwargs.get('opencode_bin'),
+    )
+
 
 def normalize(raw):
-    if not raw or 'error' in raw:
-        return None
-    return {
-        'opencode': {
-            'total_cost': {
-                'used': raw.get('total_cost', 0),
-                'total': 0,
-                'remaining_pct': 100.0,
-                'refreshes_in_seconds': 0,
-            }
-        }
-    }
+    from opencode_quota import normalize_opencode_quota
+    return normalize_opencode_quota(raw)

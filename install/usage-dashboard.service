@@ -14,10 +14,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 # Configuration lives in /etc/default/usage-dashboard (see
-# install/usage-dashboard.default for a template). USAGE_CODEX_BIN belongs
-# there: Codex quota is read by running `codex app-server --stdio`, and the
-# official installer puts that binary in ~/.local/bin, which is NOT on the
-# PATH systemd gives a unit. Without it, Codex quota degrades to plan-only.
+# install/usage-dashboard.default for a template). USAGE_CODEX_BIN and
+# USAGE_OPENCODE_BIN belong there: installers place those CLIs in ~/.local/bin
+# or ~/.opencode/bin, which are NOT on the PATH systemd gives a unit. Without
+# them, Codex quota degrades to plan-only and OpenCode usage may be skipped if
+# installed outside the standard fallback paths.
 # Changing the file requires `systemctl restart usage-dashboard` to take effect.
 EnvironmentFile=-/etc/default/usage-dashboard
 ExecStart=PROJECT_DIR/venv/bin/python3 -m main

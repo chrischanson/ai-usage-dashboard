@@ -309,6 +309,60 @@ class TestFetchReporting(unittest.TestCase):
         self.assertAlmostEqual(r['gemini_models']['weekly_limit']['remaining_pct'], 25.0)
         self.assertAlmostEqual(r['gemini_models']['weekly_limit']['used'], 75.0)
 
+    def test_rpc_argon_group_does_not_clobber_gemini(self):
+        payload = {'response': {'groups': [
+            {'displayName': 'Gemini Models', 'buckets': [
+                {'bucketId': 'gemini_weekly', 'remainingFraction': 0.25, 'resetTime': ''},
+                {'bucketId': 'gemini_5h', 'remainingFraction': 1.0, 'resetTime': ''}]},
+            {'displayName': 'Gemini 4 Argon', 'buckets': [
+                {'bucketId': 'argon_weekly', 'displayName': 'Gemini 4 Argon Weekly Limit',
+                 'remainingFraction': 0.23, 'resetTime': ''}]}]}}
+        with mock.patch.object(q, '_detect_agy_plan', return_value='X'), \
+             mock.patch.object(q, '_detect_csrf_token', return_value=None), \
+             mock.patch.object(q, '_detect_language_server_ports', return_value=[4321]), \
+             mock.patch.object(q, '_try_connect_rpc', return_value=payload):
+            r = q.fetch_agy_quota(network_timeout=5)
+        self.assertAlmostEqual(r['gemini_models']['weekly_limit']['remaining_pct'], 25.0)
+        self.assertIn('five_hour_limit', r['gemini_models'])
+        self.assertEqual(set(r['argon_models']), {'weekly_limit'})
+        self.assertAlmostEqual(r['argon_models']['weekly_limit']['remaining_pct'], 23.0)
+
+
+class TestAgyCliParser(unittest.TestCase):
+    # Verbatim `agy -p /usage` output from a build with the Argon pool.
+    SAMPLE = (
+        "Gemini Models\tWeekly Limit Remaining\t22%\t2026-10-30T22:00:28Z\n"
+        "Gemini Models\tFive Hour Limit Remaining\t100%\t2026-10-29T05:34:36Z\n"
+        "Claude and GPT models\tWeekly Limit Remaining\t95%\t2026-11-05T00:34:19Z\n"
+        "Claude and GPT models\tFive Hour Limit Remaining\t91%\t2026-10-29T05:34:19Z\n"
+        "Gemini 4 Argon\tGemini 4 Argon Weekly Limit\t23%\t2026-11-01T04:18:30Z\n"
+    )
+
+    def test_argon_is_its_own_group(self):
+        r = q._parse_agy_cli_output(self.SAMPLE)
+        self.assertEqual(set(r), {'gemini_models', 'claude_gpt_models', 'argon_models'})
+        self.assertAlmostEqual(r['argon_models']['weekly_limit']['remaining_pct'], 23.0)
+        self.assertEqual(set(r['argon_models']), {'weekly_limit'})
+
+    def test_gemini_values_survive_argon_line(self):
+        r = q._parse_agy_cli_output(self.SAMPLE)
+        self.assertAlmostEqual(r['gemini_models']['weekly_limit']['remaining_pct'], 22.0)
+        self.assertAlmostEqual(r['gemini_models']['five_hour_limit']['remaining_pct'], 100.0)
+
+    def test_space_aligned_output_with_header(self):
+        text = ("Quota:\n"
+                "Gemini Models   Five Hour Limit Remaining   disabled\n"
+                "Gemini 4 Argon  Gemini 4 Argon Weekly Limit  23%  2026-11-01T04:18:30Z\n")
+        r = q._parse_agy_cli_output(text)
+        self.assertAlmostEqual(r['gemini_models']['five_hour_limit']['remaining_pct'], 100.0)
+        self.assertAlmostEqual(r['argon_models']['weekly_limit']['remaining_pct'], 23.0)
+
+    def test_version_digit_is_not_a_five_hour_window(self):
+        self.assertEqual(q._agy_limit_key('Gemini 5 Argon Daily Limit'),
+                         'gemini_5_argon_daily_limit')
+        self.assertEqual(q._agy_limit_key('Five Hour Limit'), 'five_hour_limit')
+        self.assertEqual(q._agy_limit_key('gemini_5h'), 'five_hour_limit')
+
 
 class TestNormalizerKeepsPlan(unittest.TestCase):
     def test_quota_error_payload_normalizes_to_plan_only(self):

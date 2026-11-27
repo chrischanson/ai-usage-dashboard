@@ -4,6 +4,7 @@ export const state = {
   timeRange: 'all',
   mode: 'rate',
   cachedHistory: null,
+  cachedWindowSummary: null,
   cachedLatestOverview: null,
   cachedModelData: null,
   lastFetchTime: 0,
@@ -14,6 +15,7 @@ export const state = {
   offline: !navigator.onLine,
   sortColumn: 'total',
   sortDirection: 'desc',
+  modelFilter: '',
 };
 
 export const HISTORY_STALE_MS = 15 * 60 * 1000;
@@ -27,3 +29,9 @@ export const RANGE_LABELS = {
   '3m': ' (Last 3 Months)',
   'all': ' (All Time)'
 };
+
+export function hasValidHistory() {
+  return state.currentSource === 'combined'
+    ? Boolean(state.cachedHistory && typeof state.cachedHistory === 'object' && !Array.isArray(state.cachedHistory))
+    : Array.isArray(state.cachedHistory);
+}

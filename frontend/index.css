@@ -48,48 +48,111 @@
         src: url('fonts/ibm-plex-mono-600.woff2') format('woff2');
     }
 
-    /* Colour tokens — warm neutral graphite, zero blue cast */
+    /* ── Default Theme: Bright Vivid Light ─────────────────────────────── */
     :root {
-        /* Surfaces */
-        --bg:        oklch(0.165 0.005 80);   /* #0f0e0c */
-        --surface:   oklch(0.245 0.006 80);   /* #22201d */
-        --surface-2: oklch(0.295 0.007 80);   /* #2e2c29 */
-        --line:      oklch(0.44  0.008 80);   /* #55524e — internal rules, meter tracks, chart grid */
-        --edge:      oklch(0.53  0.008 80);   /* #6e6b67 — card/component borders, 3.07:1 on surface */
+        color-scheme: light;
 
-        /* Text */
-        --ink:       oklch(0.93 0.01 90);     /* #eae8e0 — 13.3:1 on surface */
-        --ink-dim:   oklch(0.70 0.01 90);     /* #a19e98 —  6.1:1 */
-        --ink-faint: oklch(0.63 0.01 90);     /*          ~4.6:1 — captions, axis ticks */
+        /* Surfaces — airy cool-porcelain canvas + pure luminous white panels */
+        --bg:           oklch(0.972 0.01  258);   /* #f3f6fc */
+        --surface-well: oklch(0.938 0.015 258);   /* #e8eef9 — recessed wells */
+        --surface:      oklch(0.998 0.002 255);   /* #fefeff — primary cards */
+        --surface-2:    oklch(1     0     0);     /* #ffffff — elevated keycaps & tooltips */
+        --line:         oklch(0.845 0.02  258);   /* internal rules, meter tracks, chart grid */
+        --edge:         oklch(0.765 0.024 258);   /* crisp panel borders */
 
-        /* Signal — phosphor amber. Live state, focus ring, cycle sweep, cost emphasis.
-           RESERVED: never used as a data-series colour. */
-        --signal:     oklch(0.78 0.14 80);    /* #e6ac3d — 8.0:1 on surface */
-        --signal-dim: color-mix(in oklch, var(--signal) 14%, transparent);
+        /* Structural borders, ambient indigo-tinted shadows & card washes */
+        --border-subtle: color-mix(in oklch, var(--line) 78%, transparent);
+        --border-panel:  color-mix(in oklch, var(--edge) 60%, transparent);
+        --bevel-top:     inset 0 1px 0 oklch(1 0 0 / 0.9);
+        --panel-shadow:  0 10px 28px -8px oklch(0.34 0.08 265 / 0.09), 0 2px 6px -1px oklch(0.28 0.05 265 / 0.05);
+        --tint-card-pct: 9%;
+        --tint-kpi-pct:  8%;
+        --dot-grid:      oklch(0.38 0.04 262 / 0.065);
 
-        /* Source identities — CVD-validated, each keeps its hue family */
-        --src-agy:      oklch(0.667 0.183 310);  /* #b66fe7 violet     4.97:1 */
-        --src-opencode: oklch(0.527 0.135 250);  /* #1c6db5 blue       3.02:1 */
-        --src-codex:    oklch(0.666 0.122 153);  /* #50a96f green      5.61:1 */
-        --src-claude:   oklch(0.577 0.149 46);   /* #be571a terracotta 3.53:1 */
-        --src-combined: var(--signal);           /* tab accent only, never a series */
+        /* Text — deep midnight ink for >15:1 contrast */
+        --ink:       oklch(0.205 0.036 265);   /* #10162a */
+        --ink-dim:   oklch(0.43  0.032 262);   /* #46506b */
+        --ink-faint: oklch(0.53  0.026 260);   /* captions, axis ticks */
 
-        /* Extra categorical slots for the donut (slots 5-7), assigned in fixed order */
-        --dv-5: oklch(0.62 0.16 350);   /* rose  */
-        --dv-6: oklch(0.60 0.11 200);   /* cyan  */
-        --dv-7: oklch(0.58 0.12 120);   /* olive */
-        --dv-other: var(--ink-faint);   /* the "Other" fold-in slice */
+        /* Primary interactive & cadence signal — Vivid Electric Indigo */
+        --signal:          oklch(0.525 0.235 270);  /* #4f46e5 */
+        --signal-contrast: #ffffff;
+        --signal-dim:      color-mix(in oklch, var(--signal) 13%, transparent);
 
-        /* Status — reserved, never reused as series colours */
-        --ok:     oklch(0.72 0.13 150);
-        --warn:   var(--signal);
-        --danger: oklch(0.62 0.19 25);
+        /* Cost emphasis — Rich Burnished Tangerine-Amber */
+        --cost-accent:     oklch(0.53 0.19 46);
+
+        /* Vivid Source Identities — high-chroma CVD-distinct jewel tones */
+        --src-agy:      oklch(0.55 0.25  296);   /* electric violet   */
+        --src-opencode: oklch(0.55 0.218 252);   /* sky cobalt        */
+        --src-codex:    oklch(0.55 0.178 156);   /* vivid emerald     */
+        --src-claude:   oklch(0.58 0.208 36);    /* vibrant coral     */
+        --src-combined: var(--signal);
+
+        /* Donut categorical slots & slice tint stepping target */
+        --slice-tint: #f8faff;
+        --dv-5: oklch(0.57 0.21  345);   /* electric rose */
+        --dv-6: oklch(0.58 0.155 205);   /* bright cyan   */
+        --dv-7: oklch(0.57 0.16  128);   /* vivid teal    */
+        --dv-other: oklch(0.77 0.024 258);
+
+        /* Vivid Status LEDs */
+        --ok:     oklch(0.58 0.185 154);
+        --warn:   oklch(0.65 0.185 66);
+        --danger: oklch(0.57 0.22  25);
 
         /* Typography scale */
-        --text-caption: 0.75rem;
+        --text-caption: 0.72rem;
         --text-body:    clamp(0.8125rem, 0.78rem + 0.2vw, 0.9375rem);
-        --text-title:   clamp(1rem, 0.95rem + 0.4vw, 1.25rem);
-        --text-kpi:     clamp(1.5rem, 1.1rem + 2.2vw, 2.5rem);
+        --text-title:   clamp(0.95rem, 0.9rem + 0.3vw, 1.125rem);
+        --text-kpi:     clamp(1.12rem, 0.92rem + 0.85vw, 1.46rem);
+        --text-kpi-lg:  clamp(1.55rem, 1.2rem + 1.5vw, 2.25rem);
+    }
+
+    /* ── Alternate Theme: Vivid Midnight Dark (Deep Sapphire-Indigo) ───── */
+    [data-theme="dark"] {
+        color-scheme: dark;
+
+        --bg:           oklch(0.158 0.032 266);   /* #0a0f1e — crisp midnight sapphire */
+        --surface-well: oklch(0.186 0.034 266);   /* #0f1629 — recessed midnight wells */
+        --surface:      oklch(0.222 0.035 265);   /* #141d33 — primary slate-indigo panels */
+        --surface-2:    oklch(0.278 0.038 265);   /* #1d2845 — elevated keycaps & tooltips */
+        --line:         oklch(0.385 0.036 265);   /* internal rules & gridlines */
+        --edge:         oklch(0.475 0.042 265);   /* luminous slate borders */
+
+        --border-subtle: color-mix(in oklch, var(--line) 72%, transparent);
+        --border-panel:  color-mix(in oklch, var(--edge) 68%, transparent);
+        --bevel-top:     inset 0 1px 0 oklch(0.88 0.04 255 / 0.11);
+        --panel-shadow:  0 12px 30px oklch(0 0 0 / 0.42), 0 2px 4px oklch(0 0 0 / 0.48);
+        --tint-card-pct: 15%;
+        --tint-kpi-pct:  12.5%;
+        --dot-grid:      oklch(0.85 0.04 255 / 0.045);
+
+        --ink:       oklch(0.955 0.01  255);
+        --ink-dim:   oklch(0.755 0.022 258);
+        --ink-faint: oklch(0.64  0.025 258);
+
+        --signal:          oklch(0.635 0.225 272);
+        --signal-contrast: #ffffff;
+        --signal-dim:      color-mix(in oklch, var(--signal) 18%, transparent);
+
+        --cost-accent:     oklch(0.81 0.175 76);
+
+        --src-agy:      oklch(0.71 0.225 296);   /* glowing electric violet */
+        --src-opencode: oklch(0.70 0.195 248);   /* glowing sky cobalt      */
+        --src-codex:    oklch(0.74 0.188 156);   /* glowing emerald         */
+        --src-claude:   oklch(0.70 0.198 38);    /* glowing coral           */
+        --src-combined: var(--signal);
+
+        --slice-tint: #eef2ff;
+        --dv-5: oklch(0.69 0.20 345);
+        --dv-6: oklch(0.72 0.15 205);
+        --dv-7: oklch(0.71 0.16 128);
+        --dv-other: oklch(0.48 0.032 262);
+
+        --ok:     oklch(0.74 0.185 154);
+        --warn:   oklch(0.80 0.175 76);
+        --danger: oklch(0.66 0.215 25);
     }
 }
 
@@ -97,8 +160,17 @@
     body {
         font-family: 'IBM Plex Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         background-color: var(--bg);
+        background-image:
+            radial-gradient(900px 380px at 12% -100px, color-mix(in oklch, var(--src-agy) 9%, transparent), transparent 70%),
+            radial-gradient(900px 380px at 88% -100px, color-mix(in oklch, var(--src-opencode) 9%, transparent), transparent 70%),
+            radial-gradient(var(--dot-grid) 1px, transparent 1px);
+        background-size: 100% 420px, 100% 420px, 22px 22px;
+        background-repeat: no-repeat, no-repeat, repeat;
         color: var(--ink);
         min-height: 100vh;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+        transition: background-color 0.2s ease, color 0.2s ease;
     }
 
     /* Focus ring — visible keyboard focus */
@@ -121,31 +193,49 @@
     }
 
     .container {
-        max-width: 1400px;
+        max-width: 1440px;
         margin: 0 auto;
-        padding: 1rem 1.75rem;
+        padding: 1rem 1.75rem 1.5rem;
         display: grid;
         grid-template-columns: 1fr;
         gap: 0;
     }
 
-    /* Header */
+    /* Header Command Bar */
     header {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        margin-bottom: 1rem;
+        padding-bottom: 0.9rem;
+        margin-bottom: 1.15rem;
+        border-bottom: 1px solid var(--border-subtle);
         flex-wrap: wrap;
-        gap: 0.75rem;
+        gap: 0.75rem 1rem;
+    }
+
+    .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.65rem;
+    }
+
+    .brand-icon {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        box-shadow: 0 3px 10px color-mix(in oklch, var(--signal) 28%, transparent);
+        flex-shrink: 0;
+        display: block;
     }
 
     header h1 {
         font-family: 'IBM Plex Mono', monospace;
         font-size: var(--text-title);
         font-weight: 600;
-        letter-spacing: 0.16em;
+        letter-spacing: 0.14em;
         color: var(--ink);
         text-transform: uppercase;
+        white-space: nowrap;
     }
 
     .header-right {
@@ -153,7 +243,20 @@
         align-items: center;
         flex-wrap: wrap;
         justify-content: flex-end;
-        gap: 0.5rem 0.75rem;
+        gap: 0.55rem;
+    }
+
+    .header-controls {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.55rem;
+    }
+
+    .header-utility {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
     }
 
     .status-indicator {
@@ -171,153 +274,154 @@
         height: 7px;
         background: var(--ok);
         border-radius: 50%;
-        animation: pulse 2s infinite;
+        animation: pulse 2.2s infinite;
     }
 
     @keyframes pulse {
-        0%   { box-shadow: 0 0 0 0 rgba(114, 184, 131, 0.6); }
-        70%  { box-shadow: 0 0 0 8px rgba(114, 184, 131, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(114, 184, 131, 0); }
+        0%   { box-shadow: 0 0 0 0 color-mix(in oklch, var(--ok) 55%, transparent); }
+        70%  { box-shadow: 0 0 0 7px transparent; }
+        100% { box-shadow: 0 0 0 0 transparent; }
     }
 
-    /* Cards */
+    /* Base Card */
     .card {
         background: var(--surface);
-        border: 1px solid var(--edge);
-        border-radius: 10px;
-        padding: 1.5rem;
-        transition: border-color 0.2s;
+        border: 1px solid var(--border-panel);
+        border-radius: 12px;
+        padding: 1.1rem 1.2rem;
+        box-shadow: var(--bevel-top), var(--panel-shadow);
+        transition: border-color 0.18s ease, box-shadow 0.18s ease;
     }
 
     .card:hover {
-        border-color: var(--line);
-    }
-
-    /* Skip to main (for keyboard users) */
-    .skip-link {
-        position: absolute;
-        top: -40px;
-        left: 0;
-        background: var(--signal);
-        color: #fff;
-        padding: 0.5rem 1rem;
-        z-index: 1000;
-        transition: top 0.15s;
-        font-size: 0.85rem;
-    }
-
-    .skip-link:focus {
-        top: 0;
+        border-color: var(--edge);
     }
 }
 
 @layer components {
-    /* Tabs (inline in header, scrollable on mobile) */
+    /* ── Source Tabs (Recessed Vivid Rail) ─────────────────────────────── */
     .tabs {
         display: flex;
-        gap: 0.25rem;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        background: var(--surface-well);
+        border: 1px solid var(--border-subtle);
+        border-radius: 10px;
     }
 
     .tab {
-        background: none;
-        border: none;
-        padding: 0.4rem 0.7rem;
+        --tab-accent: var(--ink-faint);
+        position: relative;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 0.35rem 0.72rem;
         color: var(--ink-dim);
         font-family: 'IBM Plex Sans', sans-serif;
-        font-size: 0.8rem;
+        font-size: 0.78rem;
         font-weight: 500;
         cursor: pointer;
-        transition: color 0.2s;
-        display: flex;
+        transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
+        display: inline-flex;
         align-items: center;
-        gap: 0.4rem;
+        gap: 0.42rem;
         white-space: nowrap;
         min-height: 44px;
     }
 
-    .tab:hover { color: var(--ink); }
-
-    .tab.active[data-source="agy"] {
-        color: var(--src-agy);
+    .tab::before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--tab-accent);
+        opacity: 0.72;
+        transition: opacity 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+        flex-shrink: 0;
     }
 
-    .tab.active[data-source="opencode"] {
-        color: var(--src-opencode);
+    .tab:hover {
+        color: var(--ink);
+        background: color-mix(in oklch, var(--surface-2) 65%, transparent);
     }
 
-    .tab.active[data-source="codex"] {
-        color: var(--src-codex);
+    .tab:hover::before {
+        opacity: 1;
     }
 
-    .tab.active[data-source="claude"] {
-        color: var(--src-claude);
-    }
+    .tab[data-source="combined"] { --tab-accent: var(--src-combined); }
+    .tab[data-source="agy"]      { --tab-accent: var(--src-agy); }
+    .tab[data-source="opencode"] { --tab-accent: var(--src-opencode); }
+    .tab[data-source="codex"]    { --tab-accent: var(--src-codex); }
+    .tab[data-source="claude"]   { --tab-accent: var(--src-claude); }
 
-    .tab.active[data-source="combined"] {
-        color: var(--src-combined);
-    }
-
-    .tab-icon { font-size: 1rem; }
-
-    /* Badge styling */
-    .badge {
-        display: inline-block;
-        font-size: 0.625rem;
+    .tab.active {
+        background:
+            linear-gradient(180deg, color-mix(in oklch, var(--tab-accent) 9%, var(--surface-2)) 0%, var(--surface-2) 100%);
+        border-color: color-mix(in oklch, var(--tab-accent) 38%, var(--border-subtle));
+        box-shadow: var(--bevel-top), 0 2px 6px oklch(0.2 0.04 265 / 0.10);
         font-weight: 600;
-        padding: 0.1rem 0.35rem;
-        border-radius: 4px;
-        margin-left: 0.5rem;
+    }
+
+    .tab.active::before {
+        opacity: 1;
+        box-shadow: 0 0 8px color-mix(in oklch, var(--tab-accent) 60%, transparent);
+    }
+
+    .tab.active::after {
+        content: '';
+        position: absolute;
+        left: 0.55rem;
+        right: 0.55rem;
+        bottom: 2px;
+        height: 2.5px;
+        border-radius: 2px;
+        background: var(--tab-accent);
+    }
+
+    .tab.active[data-source="agy"],
+    .tab.active[data-source="opencode"],
+    .tab.active[data-source="codex"],
+    .tab.active[data-source="claude"],
+    .tab.active[data-source="combined"] {
+        color: var(--ink);
+    }
+
+    /* ── Saturated Source-Tinted Badges ────────────────────────────────── */
+    .badge {
+        display: inline-flex;
+        align-items: center;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.575rem;
+        font-weight: 600;
+        padding: 0.18rem 0.44rem;
+        border-radius: 5px;
+        margin-left: 0.45rem;
         vertical-align: middle;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
-        line-height: 1;
-    }
-
-    .badge-agy {
-        background: var(--surface-2);
+        letter-spacing: 0.07em;
+        line-height: 1.1;
+        background: var(--surface-well);
         color: var(--ink-dim);
-        border: none;
-        font-family: 'IBM Plex Mono', monospace;
-        font-weight: 600;
-        font-size: 0.55rem;
-        padding: 0.2rem 0.4rem;
-        letter-spacing: 0.08em;
+        border: 1px solid var(--border-subtle);
     }
 
-    .badge-opencode {
-        background: var(--surface-2);
-        color: var(--ink-dim);
-        border: none;
-        font-family: 'IBM Plex Mono', monospace;
-        font-weight: 600;
-        font-size: 0.55rem;
-        padding: 0.2rem 0.4rem;
-        letter-spacing: 0.08em;
-    }
-
-    .badge-codex {
-        background: var(--surface-2);
-        color: var(--ink-dim);
-        border: none;
-        font-family: 'IBM Plex Mono', monospace;
-        font-weight: 600;
-        font-size: 0.55rem;
-        padding: 0.2rem 0.4rem;
-        letter-spacing: 0.08em;
-    }
-
+    .badge-agy,
+    .badge-opencode,
+    .badge-codex,
     .badge-claude {
-        background: var(--surface-2);
-        color: var(--ink-dim);
-        border: none;
-        font-family: 'IBM Plex Mono', monospace;
-        font-weight: 600;
-        font-size: 0.55rem;
-        padding: 0.2rem 0.4rem;
-        letter-spacing: 0.08em;
+        background: color-mix(in oklch, var(--badge-accent) 14%, var(--surface));
+        color: color-mix(in oklch, var(--badge-accent) 78%, var(--ink));
+        border: 1px solid color-mix(in oklch, var(--badge-accent) 32%, transparent);
     }
 
-    /* Stats row (KPI strip + quota rail on desktop) */
+    .badge-agy { --badge-accent: var(--src-agy); }
+    .badge-opencode { --badge-accent: var(--src-opencode); }
+    .badge-codex { --badge-accent: var(--src-codex); }
+    .badge-claude { --badge-accent: var(--src-claude); }
+
+    /* ── Stats Row (KPI Instrument Strip + Quota Rail) ─────────────────── */
     .stats-overview {
         display: flex;
         flex-direction: column;
@@ -325,11 +429,9 @@
 
     .stats-overview .section-title,
     .stats-quota .section-title {
-        margin-bottom: 0.45rem;
+        margin-bottom: 0.55rem;
     }
 
-    /* NB: not `display: contents` — that would dissolve the grid below and let
-       the cards become children of the column flexbox, stacking them full-width. */
     .stats-overview .overview-cards {
         flex: 1;
     }
@@ -343,52 +445,146 @@
         flex: 1;
     }
 
-    /* Overview cards (KPI strip — 2×2 on desktop) */
-    /* Two-up: the overview shares its row with the quota rail, so four across
-       would overflow the column. */
-    /* Four cards, two across: combined Sessions/Messages, combined
-       Input/Output Tokens, Cache Reads, Total Cost. */
+    /* Overview KPI Instrument Grid (2x2) with Subtle Color-Tinted Crowns */
     .overview-cards {
         display: grid;
         grid-template-columns: repeat(2, 1fr);
         grid-template-rows: repeat(2, 1fr);
-        gap: 0.6rem;
+        gap: 0.65rem;
     }
 
     .overview-cards .card {
-        padding: 0.7rem 0.9rem;
+        --kpi-tint: var(--signal);
+        padding: 0.9rem 1.05rem;
         display: flex;
         flex-direction: column;
-        justify-content: center;
-        justify-content: flex-start;
+        justify-content: space-between;
+        gap: 0.65rem;
+        position: relative;
+        overflow: hidden;
+        background:
+            linear-gradient(160deg, color-mix(in oklch, var(--kpi-tint) var(--tint-kpi-pct), var(--surface)) 0%, var(--surface) 62%);
+        border-color: color-mix(in oklch, var(--kpi-tint) 20%, var(--border-panel));
     }
+
+    #card-sessions-messages { --kpi-tint: var(--src-agy); }
+    #card-tokens            { --kpi-tint: var(--src-opencode); }
+    #card-cache             { --kpi-tint: var(--src-codex); }
+    #card-cost              { --kpi-tint: var(--cost-accent); }
 
     .overview-cards .card h3 {
         font-family: 'IBM Plex Sans', sans-serif;
-        font-size: var(--text-caption);
-        font-weight: 500;
+        font-size: 0.68rem;
+        font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.09em;
         color: var(--ink-dim);
-        margin-bottom: 0.5rem;
+        margin: 0;
         order: -1;
     }
 
-    .overview-cards .card p {
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: var(--text-kpi);
-        font-weight: 500;
-        font-variant-numeric: tabular-nums;
-        color: var(--ink);
+    .kpi-split {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem;
+        align-items: end;
     }
 
+    .kpi-metric {
+        display: flex;
+        flex-direction: column;
+        gap: 0.18rem;
+        min-width: 0;
+    }
+
+    .kpi-metric + .kpi-metric {
+        border-left: 1px solid var(--border-subtle);
+        padding-left: 0.75rem;
+    }
+
+    .kpi-sublabel {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.6rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--ink-faint);
+    }
+
+    .overview-cards .card p,
     .overview-cards .card .card-sub {
         font-family: 'IBM Plex Mono', monospace;
         font-size: var(--text-kpi);
-        font-weight: 500;
-        color: var(--ink);
-        margin-top: 0.15rem;
+        font-weight: 600;
+        line-height: 1.15;
         font-variant-numeric: tabular-nums;
+        color: var(--ink);
+        margin: 0;
+        letter-spacing: -0.02em;
+    }
+
+    .overview-cards .card .kpi-hero {
+        font-size: var(--text-kpi-lg);
+        letter-spacing: -0.025em;
+    }
+
+    .kpi-card--cost {
+        border-color: color-mix(in oklch, var(--cost-accent) 34%, var(--border-panel));
+    }
+
+    .overview-cards .card .kpi-cost-value {
+        color: var(--cost-accent);
+    }
+
+    .kpi-bar-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+    }
+
+    .kpi-bar {
+        width: 100%;
+        height: 5px;
+        border-radius: 999px;
+        background: var(--surface-well);
+        overflow: hidden;
+    }
+
+    #card-tokens .kpi-bar {
+        background: color-mix(in oklch, var(--src-agy) 25%, var(--surface-well));
+    }
+
+    .kpi-bar-fill {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+        transition: width 0.25s ease;
+    }
+
+    .kpi-bar-in {
+        background: linear-gradient(90deg, var(--src-opencode), color-mix(in oklch, var(--src-opencode) 78%, var(--src-agy)));
+    }
+
+    .kpi-bar-cache {
+        background: linear-gradient(90deg, var(--src-codex), var(--ok));
+    }
+
+    .kpi-footer {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.66rem;
+        color: var(--ink-dim);
+        font-variant-numeric: tabular-nums;
+        line-height: 1.25;
+        padding-top: 0.45rem;
+        border-top: 1px solid color-mix(in oklch, var(--line) 42%, transparent);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .kpi-bar-wrap .kpi-footer {
+        padding-top: 0;
+        border-top: none;
     }
 
     .overview-cards .card .card-label {
@@ -401,78 +597,203 @@
         margin-right: 0.3rem;
     }
 
-    /* Section titles */
+    /* ── Section Titles ────────────────────────────────────────────────── */
     .section-title {
-        font-size: 0.75rem;
+        display: flex;
+        align-items: baseline;
+        gap: 0.4rem;
+        font-size: 0.72rem;
         font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.1em;
         color: var(--ink-dim);
-        margin-bottom: 1rem;
-        font-family: 'IBM Plex Sans', sans-serif;
+        margin-bottom: 0.75rem;
+        font-family: 'IBM Plex Mono', monospace;
     }
 
     .section-subtitle {
+        font-family: 'IBM Plex Sans', sans-serif;
         font-weight: 400;
         text-transform: none;
         letter-spacing: 0;
-        opacity: 0.6;
+        color: var(--ink-faint);
     }
 
-    /* Charts section with container queries */
+    /* ── Charts Section with Subtle Tinted Crown ───────────────────────── */
     .chart-container {
-        background: var(--surface);
-        border: 1px solid var(--edge);
-        border-radius: 10px;
-        padding: 1.5rem;
+        background:
+            linear-gradient(180deg, color-mix(in oklch, var(--signal) 4.5%, var(--surface)) 0%, var(--surface) 95px);
+        border: 1px solid var(--border-panel);
+        border-radius: 12px;
+        padding: 1.15rem 1.3rem;
+        box-shadow: var(--bevel-top), var(--panel-shadow);
+    }
+
+    .chart-donut {
+        background:
+            linear-gradient(180deg, color-mix(in oklch, var(--src-agy) 5%, var(--surface)) 0%, var(--surface) 95px);
     }
 
     .chart-container h2 {
-        font-size: 0.75rem;
+        font-size: 0.74rem;
         font-weight: 600;
-        color: var(--ink-dim);
-        margin-bottom: 1.25rem;
+        color: var(--ink);
+        margin-bottom: 0;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
-        font-family: 'IBM Plex Sans', sans-serif;
-    }
-
-    .chart-tip {
-        font-size: 0.7rem;
-        color: var(--ink-dim);
-        margin-top: -0.75rem;
-        margin-bottom: 0.75rem;
-        opacity: 0.75;
+        letter-spacing: 0.09em;
+        font-family: 'IBM Plex Mono', monospace;
     }
 
     .chart-header {
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 0.75rem;
         margin-bottom: 0.75rem;
     }
 
-    .chart-header h2 {
-        margin-bottom: 0;
+    .chart-header--donut {
+        min-height: 32px;
     }
 
-    /* Models table */
+    .chart-heading-group {
+        display: flex;
+        flex-direction: column;
+        gap: 0.18rem;
+        min-width: 0;
+    }
+
+    .chart-tip {
+        font-size: 0.68rem;
+        color: var(--ink-faint);
+        margin: 0;
+    }
+
+    .chart-meta {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.68rem;
+        color: var(--ink-faint);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .chart-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-shrink: 0;
+    }
+
+    .reset-zoom-btn {
+        background: var(--surface-well);
+        border: 1px solid var(--border-panel);
+        color: var(--signal);
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.66rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        padding: 0.3rem 0.6rem;
+        border-radius: 6px;
+        cursor: pointer;
+        min-height: 32px;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .reset-zoom-btn:hover {
+        background: color-mix(in oklch, var(--signal) 14%, var(--surface));
+        border-color: var(--signal);
+    }
+
+    .reset-zoom-btn[hidden] {
+        display: none;
+    }
+
+    /* ── Models Breakdown Table & Filter Bar ───────────────────────────── */
     .models-list {
-        background: var(--surface);
-        border: 1px solid var(--edge);
-        border-radius: 10px;
-        padding: 1.5rem;
+        background:
+            linear-gradient(180deg, color-mix(in oklch, var(--src-opencode) 4%, var(--surface)) 0%, var(--surface) 84px);
+        border: 1px solid var(--border-panel);
+        border-radius: 12px;
+        padding: 1.15rem 1.3rem;
+        box-shadow: var(--bevel-top), var(--panel-shadow);
         container-type: inline-size;
+        container-name: models-list;
+    }
+
+    .models-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        margin-bottom: 0.85rem;
+    }
+
+    .models-title-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.55rem;
     }
 
     .models-list h2 {
-        font-family: 'IBM Plex Sans', sans-serif;
-        font-size: 0.75rem;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.74rem;
         font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: var(--ink-dim);
-        margin-bottom: 1rem;
+        letter-spacing: 0.09em;
+        color: var(--ink);
+        margin: 0;
+    }
+
+    .count-pill {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.65rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: var(--signal);
+        background: color-mix(in oklch, var(--signal) 12%, var(--surface));
+        border: 1px solid color-mix(in oklch, var(--signal) 26%, transparent);
+        border-radius: 999px;
+        padding: 0.12rem 0.52rem;
+    }
+
+    .count-pill:empty {
+        display: none;
+    }
+
+    .models-filter-wrap {
+        position: relative;
+        min-width: 210px;
+        max-width: 280px;
+        flex: 1 1 210px;
+    }
+
+    .model-filter-input {
+        width: 100%;
+        height: 36px;
+        padding: 0.35rem 0.72rem;
+        background: var(--surface-well);
+        border: 1px solid var(--border-subtle);
+        border-radius: 8px;
+        color: var(--ink);
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.74rem;
+        transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .model-filter-input::placeholder {
+        color: var(--ink-faint);
+    }
+
+    .model-filter-input:hover {
+        border-color: var(--edge);
+    }
+
+    .model-filter-input:focus {
+        outline: none;
+        background: var(--surface-2);
+        border-color: var(--signal);
+        box-shadow: 0 0 0 3px color-mix(in oklch, var(--signal) 20%, transparent);
     }
 
     .table-wrapper {
@@ -484,7 +805,7 @@
     #models-table {
         width: 100%;
         border-collapse: collapse;
-        font-size: 0.85rem;
+        font-size: 0.82rem;
     }
 
     #models-table thead {
@@ -495,17 +816,17 @@
     }
 
     #models-table thead th {
-        font-family: 'IBM Plex Sans', sans-serif;
-        font-size: 0.7rem;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.66rem;
         font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
+        letter-spacing: 0.07em;
         color: var(--ink-dim);
-        padding: 0.7rem 1rem;
+        padding: 0.62rem 0.85rem;
         text-align: right;
         border-bottom: 1px solid var(--line);
-        background: inherit;
-        font-family: 'IBM Plex Sans', sans-serif;
+        background: var(--surface);
+        white-space: nowrap;
     }
 
     #models-table thead th:first-child {
@@ -525,9 +846,9 @@
     #models-table th.sortable .sort-arrow {
         display: inline-block;
         width: 0.6rem;
-        margin-left: 0.2rem;
-        opacity: 0.3;
-        font-size: 0.65rem;
+        margin-left: 0.18rem;
+        opacity: 0.35;
+        font-size: 0.62rem;
         color: var(--signal);
     }
 
@@ -551,20 +872,21 @@
     }
 
     #models-table tbody td {
-        padding: 0.55rem 1rem;
-        border-bottom: 1px solid var(--line);
+        padding: 0.56rem 0.85rem;
+        border-bottom: 1px solid color-mix(in oklch, var(--line) 55%, transparent);
         text-align: right;
         font-variant-numeric: tabular-nums;
         color: var(--ink);
         font-family: 'IBM Plex Mono', monospace;
-        font-size: 0.85rem;
+        font-size: 0.81rem;
         font-weight: 400;
+        white-space: nowrap;
     }
 
     #models-table tbody td:first-child {
         text-align: left;
-        font-family: 'IBM Plex Mono', monospace;
         font-weight: 500;
+        white-space: normal;
     }
 
     #models-table tbody tr:last-child td {
@@ -572,56 +894,111 @@
     }
 
     #models-table tbody tr:hover {
-        background: color-mix(in oklch, var(--surface-2) 50%, transparent);
+        background: color-mix(in oklch, var(--signal) 6%, var(--surface));
     }
 
     .model-name {
         display: flex;
         align-items: center;
-        gap: 0.4rem;
+        gap: 0.45rem;
+    }
+
+    .model-name-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .model-color-dot {
         width: 8px;
         height: 8px;
-        border-radius: 50%;
+        border-radius: 2.5px;
         flex-shrink: 0;
     }
 
-    .model-cost {
-        color: var(--ink);
-        font-weight: 500;
+    .model-total {
+        font-weight: 600;
+    }
+
+    .model-msgs,
+    .muted-cell {
+        color: var(--ink-dim);
+    }
+
+    .muted-cell {
+        opacity: 0.48;
+    }
+
+    /* Proportional share bar in table & mobile cards */
+    .pct-cell {
+        display: inline-flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 0.5rem;
+    }
+
+    .pct-bar {
+        display: inline-block;
+        width: 54px;
+        height: 5.5px;
+        border-radius: 999px;
+        background: var(--surface-well);
+        overflow: hidden;
+        flex-shrink: 0;
+    }
+
+    .pct-bar--card {
+        display: block;
+        width: 100%;
+        height: 5px;
+        margin-bottom: 0.75rem;
+    }
+
+    .pct-bar-fill {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+    }
+
+    .pct-val {
+        min-width: 3.4em;
+        text-align: right;
+    }
+
+    .model-cost,
+    #models-table tbody td.model-cost {
+        color: var(--cost-accent);
+        font-weight: 600;
         font-variant-numeric: tabular-nums;
         font-family: 'IBM Plex Mono', monospace;
     }
 
-    .model-cost.muted {
+    .model-cost.muted,
+    #models-table tbody td.model-cost.muted {
         color: var(--ink-dim);
         font-weight: 400;
-        opacity: 0.5;
+        opacity: 0.48;
     }
 
     /* Mobile card view — hidden by default, shown <640px */
     .models-cards {
         display: none;
         flex-direction: column;
-        gap: 0.75rem;
+        gap: 0.65rem;
     }
 
     .model-card {
-        background: rgba(255, 255, 255, 0.02);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 1rem;
+        background: var(--surface-well);
+        border: 1px solid var(--border-subtle);
+        border-radius: 9px;
+        padding: 0.85rem 0.95rem;
     }
 
     .model-card .card-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-bottom: 0.75rem;
-        padding-bottom: 0.75rem;
-        border-bottom: 1px solid var(--line);
+        margin-bottom: 0.5rem;
+        gap: 0.5rem;
     }
 
     .model-card .card-header .model-name {
@@ -629,23 +1006,24 @@
         align-items: center;
         gap: 0.4rem;
         font-family: 'IBM Plex Mono', monospace;
-        font-size: 0.9rem;
+        font-size: 0.82rem;
         font-weight: 500;
         font-variant-numeric: tabular-nums;
         color: var(--ink);
         flex: 1;
         min-width: 0;
+        word-break: break-word;
     }
 
     .model-card .card-header .badge {
         flex-shrink: 0;
-        margin-left: 0.5rem;
+        margin-left: 0;
     }
 
     .model-card .card-figures {
         display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 0.75rem 1rem;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0.6rem 0.75rem;
     }
 
     .card-figure {
@@ -654,18 +1032,18 @@
     }
 
     .card-figure-label {
-        font-family: 'IBM Plex Sans', sans-serif;
-        font-size: 0.65rem;
-        font-weight: 500;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.58rem;
+        font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: var(--ink-dim);
-        margin-bottom: 0.2rem;
+        letter-spacing: 0.06em;
+        color: var(--ink-faint);
+        margin-bottom: 0.15rem;
     }
 
     .card-figure-value {
         font-family: 'IBM Plex Mono', monospace;
-        font-size: 0.9rem;
+        font-size: 0.82rem;
         font-weight: 500;
         font-variant-numeric: tabular-nums;
         color: var(--ink);
@@ -674,98 +1052,116 @@
     .card-figure-value.muted {
         color: var(--ink-dim);
         font-weight: 400;
-        opacity: 0.5;
+        opacity: 0.48;
     }
 
-    .loading-msg {
-        color: var(--ink-dim);
-        font-size: 0.9rem;
-        padding: 1rem;
-    }
-
-    /* Time range & mode controls */
+    /* ── Time Range & Mode Segmented Controls ──────────────────────────── */
     .time-range-buttons,
     .mode-toggle {
-        display: flex;
-        background: rgba(255, 255, 255, 0.04);
-        border-radius: 6px;
-        padding: 2px;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        background: var(--surface-well);
+        border: 1px solid var(--border-subtle);
+        border-radius: 9px;
+        padding: 3px;
     }
 
     .range-btn,
     .mode-btn {
-        background: none;
+        background: transparent;
         border: none;
         color: var(--ink-dim);
-        font-family: 'IBM Plex Sans', sans-serif;
-        font-size: 0.7rem;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.68rem;
         font-weight: 600;
-        padding: 0.25rem 0.5rem;
-        border-radius: 4px;
+        padding: 0.25rem 0.55rem;
+        border-radius: 6px;
         cursor: pointer;
-        transition: background 0.15s, color 0.15s;
+        transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
         text-transform: uppercase;
-        letter-spacing: 0.04em;
+        letter-spacing: 0.05em;
         min-height: 44px;
-        display: flex;
+        display: inline-flex;
         align-items: center;
         justify-content: center;
+    }
+
+    .mode-btn {
+        min-height: 32px;
+        padding: 0.2rem 0.64rem;
     }
 
     .range-btn:hover,
     .mode-btn:hover {
         color: var(--ink);
-        background: rgba(255, 255, 255, 0.06);
+        background: color-mix(in oklch, var(--surface-2) 70%, transparent);
     }
 
     .range-btn.active,
     .mode-btn.active {
         background: var(--signal);
-        color: #fff;
+        color: var(--signal-contrast);
+        box-shadow: 0 2px 8px color-mix(in oklch, var(--signal) 38%, transparent), inset 0 1px 0 oklch(1 0 0 / 0.24);
     }
 
-    .mode-btn[data-mode="rate"].active {
-        background: var(--src-agy);
-    }
-
-    /* Refresh button */
+    /* ── Theme Toggle & Refresh Keycap Buttons ─────────────────────────── */
+    .theme-btn,
     .refresh-btn {
         position: relative;
-        background: linear-gradient(135deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.03) 100%);
-        border: 1px solid rgba(120, 160, 255, 0.2);
+        background: var(--surface);
+        border: 1px solid var(--border-panel);
         color: var(--ink);
         font-family: 'IBM Plex Sans', sans-serif;
-        font-size: 0.8rem;
+        font-size: 0.78rem;
         font-weight: 600;
-        letter-spacing: 0.02em;
-        padding: 0.45rem 0.95rem;
-        border-radius: 8px;
+        letter-spacing: 0.015em;
+        padding: 0.4rem 0.82rem;
+        border-radius: 9px;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
-        gap: 0.5rem;
-        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
-        transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+        justify-content: center;
+        gap: 0.42rem;
+        box-shadow: var(--bevel-top), var(--panel-shadow);
+        transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
         user-select: none;
-        overflow: hidden;
         min-height: 44px;
+        white-space: nowrap;
     }
 
+    .theme-btn:hover,
     .refresh-btn:hover:not(:disabled) {
-        background: linear-gradient(135deg, rgba(79, 138, 255, 0.2) 0%, rgba(155, 109, 255, 0.15) 100%);
-        border-color: rgba(120, 170, 255, 0.5);
-        color: #ffffff;
-        box-shadow: 0 0 16px rgba(79, 138, 255, 0.3), 0 4px 12px rgba(0, 0, 0, 0.3);
-        transform: translateY(-1px);
+        background: color-mix(in oklch, var(--signal) 7%, var(--surface-2));
+        border-color: var(--signal);
+        color: var(--ink);
     }
 
+    .theme-btn:active,
     .refresh-btn:active:not(:disabled) {
-        transform: translateY(0) scale(0.97);
-        box-shadow: 0 0 8px rgba(79, 138, 255, 0.2);
+        transform: translateY(1px);
+    }
+
+    .theme-icon--sun {
+        color: var(--cost-accent);
+        display: block;
+    }
+
+    .theme-icon--moon {
+        color: var(--src-agy);
+        display: none;
+    }
+
+    [data-theme="dark"] .theme-icon--sun {
+        display: none;
+    }
+
+    [data-theme="dark"] .theme-icon--moon {
+        display: block;
     }
 
     .refresh-btn:disabled {
-        opacity: 0.6;
+        opacity: 0.72;
         cursor: not-allowed;
     }
 
@@ -774,12 +1170,12 @@
         align-items: center;
         justify-content: center;
         position: relative;
-        width: 15px;
-        height: 15px;
+        width: 14px;
+        height: 14px;
     }
 
     .refresh-icon {
-        transition: transform 0.3s ease, opacity 0.2s ease;
+        transition: transform 0.25s ease, opacity 0.2s ease;
     }
 
     .check-icon {
@@ -789,29 +1185,25 @@
         opacity: 0;
         transform: scale(0.5);
         color: var(--ok);
-        transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease;
+        transition: transform 0.22s ease, opacity 0.2s ease;
     }
 
-    /* Loading state */
     .refresh-btn.loading {
-        background: linear-gradient(135deg, rgba(79, 138, 255, 0.25) 0%, rgba(155, 109, 255, 0.2) 100%);
-        border-color: rgba(79, 138, 255, 0.6);
-        color: #ffffff;
-        box-shadow: 0 0 20px rgba(79, 138, 255, 0.4);
+        background: color-mix(in oklch, var(--signal) 12%, var(--surface));
+        border-color: var(--signal);
+        color: var(--signal);
         cursor: wait;
     }
 
     .refresh-btn.loading .refresh-icon {
         animation: spin 0.75s linear infinite;
-        color: #7eb3ff;
+        color: var(--signal);
     }
 
-    /* Success state */
     .refresh-btn.success {
-        background: linear-gradient(135deg, rgba(16, 196, 138, 0.2) 0%, rgba(16, 196, 138, 0.1) 100%);
-        border-color: rgba(16, 196, 138, 0.5);
-        color: #4ade80;
-        box-shadow: 0 0 16px rgba(16, 196, 138, 0.3);
+        background: color-mix(in oklch, var(--ok) 12%, var(--surface));
+        border-color: var(--ok);
+        color: var(--ok);
     }
 
     .refresh-btn.success .refresh-icon {
@@ -829,66 +1221,80 @@
         100% { transform: rotate(360deg); }
     }
 
-    /* Quota */
-    /* Two-up when the rail is wide enough. A single tall column left the
-       overview beside it sitting on a large empty gap. */
+    /* ── Quota Limits Cards & Full-Width Vivid Bargraphs ───────────────── */
     .quota-cards {
         display: grid;
         grid-auto-flow: row;
-        grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
-        grid-auto-rows: 1fr;
-        gap: 0.5rem;
-        align-content: stretch;
+        grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+        gap: 0.65rem;
+        align-items: stretch;
     }
 
     .quota-column {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 1rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.65rem;
     }
 
     .quota-column > .quota-group {
-        flex: 1;
-    }
-
-    .quota-column > .quota-group--wide {
-        grid-column: 1 / -1;
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
     }
 
     .quota-group {
-        background: var(--surface-2);
-        border: 1px solid var(--edge);
-        border-radius: 8px;
-        padding: 0.6rem 0.7rem;
+        --card-accent: var(--signal);
+        display: flex;
+        flex-direction: column;
+        background:
+            linear-gradient(165deg, color-mix(in oklch, var(--card-accent) var(--tint-card-pct), var(--surface)) 0%, var(--surface) 58%);
+        border: 1px solid color-mix(in oklch, var(--card-accent) 24%, var(--border-panel));
+        border-left: 3.5px solid var(--card-accent);
+        border-radius: 12px;
+        padding: 0.85rem 1rem;
+        box-shadow: var(--bevel-top), var(--panel-shadow);
     }
 
+    .quota-group[data-source="agy"]      { --card-accent: var(--src-agy); }
+    .quota-group[data-source="claude"]   { --card-accent: var(--src-claude); }
+    .quota-group[data-source="codex"]    { --card-accent: var(--src-codex); }
+    .quota-group[data-source="opencode"] { --card-accent: var(--src-opencode); }
+
     .quota-group h3 {
-        font-size: 0.78rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        font-size: 0.83rem;
         font-weight: 600;
-        margin-bottom: 0.45rem;
+        margin-bottom: 0.6rem;
         color: var(--ink);
         font-family: 'IBM Plex Sans', sans-serif;
     }
 
+    .quota-group h3 .badge {
+        margin-left: auto;
+    }
+
     .quota-subtitle {
-        font-size: 0.75rem;
+        font-size: 0.66rem;
         font-weight: 600;
         color: var(--ink-dim);
-        margin-top: -0.2rem;
-        margin-bottom: 0.6rem;
+        margin-bottom: 0.45rem;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
-        font-family: 'IBM Plex Sans', sans-serif;
+        letter-spacing: 0.08em;
+        font-family: 'IBM Plex Mono', monospace;
     }
 
     .quota-section-divider {
-        margin-top: 0.85rem;
-        padding-top: 0.85rem;
-        border-top: 1px solid var(--line);
+        margin-top: 0.75rem;
+        padding-top: 0.75rem;
+        border-top: 1px solid var(--border-subtle);
     }
 
     .quota-limit {
-        margin-bottom: 0.4rem;
+        margin-bottom: 0.55rem;
     }
 
     .quota-limit:last-child {
@@ -898,10 +1304,11 @@
     .quota-limit-header {
         display: flex;
         justify-content: space-between;
-        align-items: baseline;
-        gap: 0.5rem;
-        font-size: 0.7rem;
-        margin-bottom: 0.2rem;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.25rem 0.5rem;
+        font-size: 0.72rem;
+        margin-bottom: 0.28rem;
     }
 
     .quota-limit-label {
@@ -911,123 +1318,139 @@
     }
 
     .quota-limit-value {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.38rem;
         font-weight: 600;
         color: var(--ink);
         font-family: 'IBM Plex Mono', monospace;
         font-variant-numeric: tabular-nums;
     }
 
+    .quota-cost-value {
+        color: var(--cost-accent);
+        font-size: 0.88rem;
+    }
 
-
-
-
-    /* Segmented meter — 24 ticks */
+    /* Full-width 24-segment vivid bargraph */
     .quota-meter {
         display: flex;
         flex-direction: row;
-        gap: 2px;
+        width: 100%;
+        gap: 3px;
         align-items: center;
-        height: 10px;
+        height: 9px;
+        padding: 1px;
     }
 
     .meter-tick {
-        flex: 0 0 auto;
-        width: 3px;
-        height: 10px;
-        background: var(--line);
-        border-radius: 1px;
+        flex: 1 1 0;
+        min-width: 2px;
+        height: 7.5px;
+        background: color-mix(in oklch, var(--line) 55%, var(--surface-well));
+        border-radius: 2px;
     }
 
     .meter-tick.filled.ok {
         background: var(--ok);
+        box-shadow: 0 0 6px color-mix(in oklch, var(--ok) 28%, transparent);
     }
 
     .meter-tick.filled.warn {
         background: var(--warn);
+        box-shadow: 0 0 6px color-mix(in oklch, var(--warn) 30%, transparent);
     }
 
     .meter-tick.filled.danger {
         background: var(--danger);
+        box-shadow: 0 0 6px color-mix(in oklch, var(--danger) 35%, transparent);
     }
 
     .quota-refresh {
         font-size: 0.62rem;
-        color: var(--ink-faint);
+        color: var(--ink-dim);
+        background: color-mix(in oklch, var(--surface-well) 85%, transparent);
+        border: 1px solid var(--border-subtle);
+        border-radius: 4px;
+        padding: 0.06rem 0.36rem;
         font-family: 'IBM Plex Mono', monospace;
-        margin-left: 0.4rem;
-        font-weight: 400;
+        font-weight: 500;
+        white-space: nowrap;
     }
 
-    /* Quota note — freshness/unavailability line under a quota card. Not an
-       error state: a stale or meterless card is still showing true data. */
     .quota-note {
-        font-size: 0.72rem;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.65rem;
         color: var(--ink-faint);
-        margin: 0.5rem 0 0;
-        line-height: 1.4;
+        margin: auto 0 0;
+        padding-top: 0.5rem;
+        border-top: 1px solid color-mix(in oklch, var(--line) 42%, transparent);
+        line-height: 1.35;
     }
 
-    /* A bucket with nothing left. Called out in the value slot rather than by
-       colour alone, so it survives a monochrome or high-contrast rendering. */
     .quota-exhausted {
         color: var(--danger);
         font-weight: 600;
         letter-spacing: 0.01em;
     }
 
-    /* Footer wrapper for providers whose card is split per group, so the
-       freshness line sits under the set rather than inside one of them. */
     .quota-footer {
         grid-column: 1 / -1;
     }
 
-    /* Error Banner — flat surface-2 with danger left edge */
-    .error-banner {
+    /* ── Banners (Error & Integrity) ───────────────────────────────────── */
+    .error-banner,
+    .integrity-banner {
         display: flex;
         align-items: center;
         gap: 0.75rem;
-        background: var(--surface-2);
-        border: none;
-        border-left: 3px solid var(--danger);
-        border-radius: 0;
-        padding: 0.75rem 1rem;
+        background: color-mix(in oklch, var(--banner-accent) var(--banner-tint, 8%), var(--surface));
+        border: 1px solid color-mix(in oklch, var(--banner-accent) 36%, var(--border-panel));
+        border-left: 3.5px solid var(--banner-accent);
+        border-radius: 10px;
+        padding: 0.65rem 1rem;
         margin-bottom: 1rem;
-        font-size: 0.85rem;
+        font-size: 0.84rem;
         color: var(--ink);
-        animation: slideDown 0.25s ease;
+        animation: slideDown 0.22s ease;
     }
 
-    .error-banner[hidden] {
+    .error-banner { --banner-accent: var(--danger); }
+    .integrity-banner { --banner-accent: var(--warn); --banner-tint: 10%; }
+
+    .error-banner[hidden],
+    .integrity-banner[hidden] {
         display: none;
     }
 
     @keyframes slideDown {
-        from { opacity: 0; transform: translateY(-8px); }
+        from { opacity: 0; transform: translateY(-6px); }
         to   { opacity: 1; transform: translateY(0); }
     }
 
-    #error-message {
+    #error-message,
+    #integrity-message {
         flex: 1;
         min-width: 0;
     }
 
     .retry-btn {
-        background: transparent;
-        border: 1px solid var(--line);
+        background: var(--surface);
+        border: 1px solid var(--border-panel);
         color: var(--ink);
         font-family: 'IBM Plex Sans', sans-serif;
-        font-size: 0.8rem;
+        font-size: 0.78rem;
         font-weight: 600;
-        padding: 0.4rem 0.8rem;
-        border-radius: 4px;
+        padding: 0.35rem 0.8rem;
+        border-radius: 7px;
         cursor: pointer;
-        transition: background 0.15s, border-color 0.15s;
+        transition: background-color 0.15s, border-color 0.15s;
         min-height: 44px;
     }
 
     .retry-btn:hover {
-        background: var(--line);
-        border-color: var(--edge);
+        background: var(--surface-2);
+        border-color: var(--signal);
     }
 
     .dismiss-btn {
@@ -1046,32 +1469,7 @@
         color: var(--ink);
     }
 
-    /* Data Integrity Banner — flat surface-2 with warn left edge */
-    .integrity-banner {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-        background: var(--surface-2);
-        border: none;
-        border-left: 3px solid var(--warn);
-        border-radius: 0;
-        padding: 0.75rem 1rem;
-        margin-bottom: 1rem;
-        font-size: 0.85rem;
-        color: var(--ink);
-        animation: slideDown 0.25s ease;
-    }
-
-    .integrity-banner[hidden] {
-        display: none;
-    }
-
-    #integrity-message {
-        flex: 1;
-        min-width: 0;
-    }
-
-    /* Status indicators */
+    /* ── Status Indicators & Skeletons ─────────────────────────────────── */
     #status-text.stale {
         color: var(--warn);
     }
@@ -1095,29 +1493,28 @@
         background: color-mix(in oklch, var(--danger) 10%, transparent);
     }
 
-    /* Loading Skeletons — low-opacity shimmer */
     .skeleton {
-        background: color-mix(in oklch, var(--surface-2) 50%, transparent);
+        background: color-mix(in oklch, var(--line) 45%, var(--surface-well));
         animation: shimmer 1.5s ease-in-out infinite;
-        border-radius: 4px;
+        border-radius: 5px;
         color: transparent !important;
     }
 
     .skeleton-text {
         display: inline-block;
-        height: 1.3em;
-        width: 5em;
+        height: 1.25em;
+        width: 4.8em;
     }
 
     .skeleton-card {
-        height: 80px;
+        height: 120px;
         width: 100%;
-        border-radius: 4px;
+        border-radius: 10px;
     }
 
     @keyframes shimmer {
-        0%, 100% { opacity: 0.5; }
-        50% { opacity: 0.8; }
+        0%, 100% { opacity: 0.45; }
+        50%      { opacity: 0.85; }
     }
 
     /* Empty State */
@@ -1126,47 +1523,41 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        padding: 2rem;
+        padding: 1.75rem;
         text-align: center;
         color: var(--ink-dim);
-        font-size: 0.85rem;
+        font-size: 0.84rem;
     }
 
     .empty-state-icon {
-        font-size: 2rem;
-        margin-bottom: 0.5rem;
-        opacity: 0.5;
+        font-size: 1.75rem;
+        margin-bottom: 0.45rem;
+        opacity: 0.55;
     }
 
-    /* Footer */
-
-    /* ── Source switch ────────────────────────────────────────────────────
-       One orchestrated moment: the main region cross-fades and settles when the
-       source changes. Nothing else on the page animates on interaction. */
+    /* ── Source Switch Motion ──────────────────────────────────────────── */
     main.source-switching {
         animation: source-settle 150ms ease-out;
     }
 
     @keyframes source-settle {
-        from { opacity: 0; transform: translateY(8px); }
+        from { opacity: 0; transform: translateY(6px); }
         to   { opacity: 1; transform: none; }
     }
 
-    /* ── Cycle meter (header) ──────────────────────────────────────────────
-       The polling heartbeat, compact: one tick per expected cycle, filled when
-       the write landed, hollow when it did not. It sits with the refresh
-       control because that is the other "how fresh is this" affordance. */
+    /* ── Cycle Meter (Header Cadence Instrument) ───────────────────────── */
     .cycle-meter {
-        display: flex;
+        display: inline-flex;
         align-items: center;
-        gap: 0.5rem;
-        padding: 0 0.6rem;
-        height: 34px;
-        border: 1px solid var(--edge);
-        border-radius: 8px;
+        gap: 0.55rem;
+        padding: 0 0.75rem;
+        min-height: 44px;
+        border: 1px solid var(--border-panel);
+        border-radius: 9px;
         background: var(--surface);
+        box-shadow: var(--bevel-top), var(--panel-shadow);
         font-family: 'IBM Plex Mono', monospace;
-        font-size: 0.7rem;
+        font-size: 0.68rem;
         color: var(--ink-dim);
     }
 
@@ -1179,7 +1570,7 @@
     .cycle-tick {
         width: 3px;
         height: 12px;
-        border-radius: 1px;
+        border-radius: 1.5px;
         background: var(--signal);
         flex: 0 0 auto;
     }
@@ -1189,7 +1580,6 @@
         border: 1px solid var(--line);
     }
 
-    /* Carried forward by the integrity monitor: real, but not freshly observed. */
     .cycle-tick.repaired {
         background: transparent;
         border: 1px solid var(--signal);
@@ -1208,21 +1598,17 @@
         white-space: nowrap;
         font-variant-numeric: tabular-nums;
         color: var(--signal);
+        font-weight: 600;
         min-width: 3.4em;
         text-align: right;
     }
 
     .cycle-countdown.due { color: var(--ink-faint); }
 
-
-    /* ── Rows ──────────────────────────────────────────────────────────────
-       overview | quota      history | donut      models (full width) */
-    /* Overview and quota are one row and read as one band, so they match
-       height: the KPI cards grow into whatever the quota rail needs rather
-       than leaving a gap under themselves. */
+    /* ── Primary Dashboard Grid Bands ──────────────────────────────────── */
     .stats-row {
         display: grid;
-        grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.4fr);
+        grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.28fr);
         gap: 1rem;
         margin-bottom: 1rem;
         align-items: stretch;
@@ -1231,28 +1617,19 @@
 
     .charts-section {
         display: grid;
-        grid-template-columns: 1.6fr 1fr;
+        grid-template-columns: 1.62fr 1fr;
         gap: 1rem;
         margin-bottom: 1rem;
         align-items: stretch;
     }
 
-    /* Paired panels share a row, so they end up the same height. Chart.js runs
-       with maintainAspectRatio:false, so the canvas takes the size its panel
-       gives it — the panel must therefore have a definite height, or the canvas
-       grows without limit (measured 4252px tall at 390px wide). */
     .chart-history,
     .chart-donut {
         display: flex;
         flex-direction: column;
-        height: clamp(280px, 38vh, 400px);
+        height: clamp(290px, 39vh, 410px);
     }
 
-    /* Chart.js's documented sizing pattern: a relatively-positioned wrapper
-       owns the height, and the canvas fills it. Putting flex:1 on the canvas
-       instead makes the rendered box disagree with the bitmap Chart.js sized
-       (measured 460x292 bitmap in a 461x257 box), and the drawing is scaled
-       non-uniformly into it — which is why the donut rendered as an ellipse. */
     .chart-canvas {
         position: relative;
         flex: 1;
@@ -1266,13 +1643,13 @@
     }
 
     .models-list .table-wrapper {
-        max-height: clamp(220px, 34vh, 420px);
+        max-height: clamp(240px, 36vh, 440px);
         overflow-y: auto;
         scrollbar-width: thin;
         scrollbar-color: var(--line) transparent;
     }
 
-    .models-list .table-wrapper::-webkit-scrollbar { width: 6px; }
+    .models-list .table-wrapper::-webkit-scrollbar { width: 6px; height: 6px; }
     .models-list .table-wrapper::-webkit-scrollbar-track { background: transparent; }
     .models-list .table-wrapper::-webkit-scrollbar-thumb {
         background: var(--line);
@@ -1286,24 +1663,33 @@
         }
 
         .chart-history,
-        .chart-donut { height: clamp(300px, 44vh, 440px); }
+        .chart-donut {
+            height: clamp(300px, 44vh, 430px);
+        }
 
-        .models-list .table-wrapper { max-height: none; }
+        .models-list .table-wrapper {
+            max-height: none;
+        }
 
-        /* "Scroll to zoom, drag to pan" is mouse advice, and it wrapped the
-           chart title onto two lines. Pinch-zoom still works via hammer.js. */
-        .chart-header .chart-tip { display: none; }
+        .chart-header .chart-tip {
+            display: none;
+        }
 
         .quota-cards {
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
         }
     }
 
     .footer {
-        text-align: center;
-        margin-top: 0.6rem;
-        font-size: 0.75rem;
-        color: var(--ink-dim);
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 0.75rem;
+        margin-top: 0.85rem;
+        padding-top: 0.65rem;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 0.7rem;
+        color: var(--ink-faint);
     }
 
     /* Source badge styling for compatibility */
@@ -1312,17 +1698,14 @@
 }
 
 @layer utilities {
-    /* Flex and grid items default to `min-width: auto`, which resolves to their
-       CONTENT width. So a wide child — the tab strip, the models table, a chart
-       canvas — stretches every ancestor and scrolls the whole page sideways,
-       even when that child already has `overflow-x: auto`. Opting these down to
-       0 is what actually lets the overflow scroll inside its own box. */
     .container > *,
     main > *,
     .stats-row > *,
     .charts-section > *,
     .models-list > *,
     .header-right,
+    .header-controls,
+    .header-utility,
     .tabs,
     .time-range-buttons,
     .chart-container,
@@ -1344,53 +1727,32 @@
         }
 
         .card:hover {
-            border-color: var(--edge);
+            border-color: var(--border-panel);
         }
-
 
         .skeleton {
             animation: none;
             opacity: 0.5;
         }
 
-        /* The sweep is the only ambient motion on the page; the countdown still
-           conveys the same information without it. */
         .cycle-tick:last-child,
-        .dot,
         main.source-switching {
             animation: none;
         }
     }
 
-    /* Tablet layout (640px – 1024px): narrow columns, containers respond */
-    @media (max-width: 1024px) {
-        .charts-section {
-            grid-template-columns: 1fr;
-        }
-    }
-
-    /* Mobile layout (<640px): single column, scrollable controls */
+    /* Mobile layout (<640px): compact command deck, zero clipped edges */
     @media (max-width: 640px) {
         .container {
-            padding: 1rem;
-            gap: 1.25rem;
-        }
-
-        .cycle-strip {
-            flex-wrap: wrap;
-            gap: 0.5rem 0.75rem;
-        }
-
-        .cycle-ticks {
-            order: 3;
-            flex-basis: 100%;
+            padding: 0.85rem 0.9rem 1.25rem;
         }
 
         header {
             flex-direction: column;
-            align-items: flex-start;
-            gap: 0.75rem;
-            margin-bottom: 1rem;
+            align-items: stretch;
+            gap: 0.55rem;
+            padding-bottom: 0.75rem;
+            margin-bottom: 0.95rem;
         }
 
         header h1 {
@@ -1399,95 +1761,144 @@
 
         .header-right {
             width: 100%;
-            display: flex;
             flex-direction: column;
+            align-items: stretch;
             gap: 0.5rem;
         }
 
-        /* Source tabs: horizontally scrollable with snap */
+        .header-controls {
+            width: 100%;
+            flex-direction: column;
+            align-items: stretch;
+            gap: 0.5rem;
+        }
+
+        .header-utility {
+            width: 100%;
+            display: flex;
+            align-items: stretch;
+            gap: 0.45rem;
+        }
+
+        .header-utility .theme-btn {
+            flex: 0 0 auto;
+            padding: 0.35rem 0.68rem;
+        }
+
+        .header-utility .theme-text {
+            display: none;
+        }
+
+        .header-utility .refresh-btn {
+            flex: 0 0 auto;
+            padding: 0.35rem 0.7rem;
+        }
+
+        .header-utility .cycle-meter {
+            flex: 1 1 auto;
+            justify-content: space-between;
+            padding: 0 0.6rem;
+            gap: 0.35rem;
+        }
+
         .tabs {
+            width: 100%;
             overflow-x: auto;
             -webkit-overflow-scrolling: touch;
-            scroll-snap-type: x mandatory;
-            gap: 0;
+            scroll-snap-type: x proximity;
             scrollbar-width: none;
-            mask-image: linear-gradient(to right, transparent, black 1rem, black calc(100% - 1rem), transparent);
-            mask-size: 100% 100%;
-            mask-position: 0 0;
-            mask-repeat: no-repeat;
         }
 
         .tabs::-webkit-scrollbar { display: none; }
 
         .tab {
             scroll-snap-align: start;
-            padding: 0.5rem 0.8rem;
-            font-size: 0.75rem;
-            white-space: nowrap;
-            flex-shrink: 0;
+            padding: 0.35rem 0.46rem;
+            gap: 0.28rem;
+            font-size: 0.71rem;
+            flex: 1 0 auto;
+            justify-content: center;
         }
 
-        /* Time range buttons: same scrollable pattern */
         .time-range-buttons {
+            width: 100%;
             overflow-x: auto;
             -webkit-overflow-scrolling: touch;
-            scroll-snap-type: x mandatory;
             scrollbar-width: none;
-            mask-image: linear-gradient(to right, transparent, black 1rem, black calc(100% - 1rem), transparent);
-            mask-size: 100% 100%;
-            mask-position: 0 0;
-            mask-repeat: no-repeat;
         }
 
         .time-range-buttons::-webkit-scrollbar { display: none; }
 
         .range-btn {
-            scroll-snap-align: start;
-            padding: 0.3rem 0.5rem;
-            font-size: 0.65rem;
-            flex-shrink: 0;
+            flex: 1 0 auto;
+            padding: 0.25rem 0.42rem;
+            font-size: 0.66rem;
         }
 
         .mode-btn {
-            font-size: 0.65rem;
-            padding: 0.3rem 0.5rem;
+            font-size: 0.64rem;
+            padding: 0.2rem 0.5rem;
         }
 
-        /* KPI cards: 2x2 on mobile */
         .overview-cards {
             grid-template-columns: repeat(2, 1fr);
-            gap: 0.5rem;
+            grid-template-rows: auto;
+            gap: 0.55rem;
         }
 
         .overview-cards .card {
-            padding: 0.75rem;
+            padding: 0.75rem 0.85rem;
+            gap: 0.5rem;
         }
 
-        .overview-cards .card h3 {
-            font-size: var(--text-caption);
+        .kpi-split {
+            grid-template-columns: 1fr;
+            gap: 0.38rem;
         }
 
-        .overview-cards .card p {
-            font-size: clamp(1.1rem, 1rem + 1.5vw, 1.5rem);
+        .kpi-metric + .kpi-metric {
+            border-left: none;
+            padding-left: 0;
+            padding-top: 0.35rem;
+            border-top: 1px solid var(--border-subtle);
         }
 
-        /* Charts section: full width, stacked */
+        .overview-cards .card p,
+        .overview-cards .card .card-sub {
+            font-size: clamp(1.08rem, 0.95rem + 1.4vw, 1.35rem);
+        }
+
+        .overview-cards .card .kpi-hero {
+            font-size: clamp(1.3rem, 1.1rem + 1.8vw, 1.65rem);
+        }
+
+        .kpi-footer {
+            font-size: 0.58rem;
+        }
+
         .charts-section {
-            gap: 1rem;
+            gap: 0.85rem;
         }
 
-        /* Quota cards: full width rows */
+        .chart-container {
+            padding: 0.95rem 1rem;
+        }
+
         .quota-cards {
             grid-auto-flow: row;
             grid-template-columns: 1fr;
             overflow-x: visible;
         }
 
-        .quota-column {
-            grid-template-columns: 1fr;
+        .models-list {
+            padding: 0.95rem 1rem;
         }
 
-        /* Models table and cards: show cards, hide table */
+        .models-filter-wrap {
+            max-width: none;
+            flex-basis: 100%;
+        }
+
         .table-wrapper {
             display: none;
         }
@@ -1507,58 +1918,30 @@
     }
 
     /* Container queries for responsive component layouts */
-
-    /* Stats row container (KPI strip + quota) */
     @container (max-width: 900px) {
         .stats-overview .overview-cards {
             grid-template-columns: repeat(2, 1fr);
-            gap: 0.5rem;
+            gap: 0.55rem;
         }
 
         .overview-cards .card {
-            padding: 0.75rem;
-        }
-
-        .overview-cards .card h3 {
-            font-size: calc(var(--text-caption) * 0.9);
-            margin-bottom: 0.3rem;
+            padding: 0.8rem 0.9rem;
         }
 
         .overview-cards .card p,
         .overview-cards .card .card-sub {
-            font-size: clamp(1rem, 0.9rem + 1.5vw, 1.5rem);
+            font-size: clamp(1.1rem, 0.95rem + 1.2vw, 1.45rem);
         }
     }
 
-
-    /* Quota cards container: wrap 2-up on wider widths */
-    @container stats-quota (min-width: 600px) {
-        #quota-cards {
-            grid-auto-flow: column;
-            grid-auto-columns: minmax(180px, 1fr);
-            gap: 1rem;
-            overflow-x: auto;
-        }
-    }
-
-    @container stats-quota (max-width: 600px) {
-        #quota-cards {
-            grid-auto-flow: row;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            overflow-x: visible;
-        }
-    }
-
-    /* Models list table responsive */
     @container models-list (max-width: 600px) {
         #models-table {
-            font-size: 0.8rem;
+            font-size: 0.78rem;
         }
 
         #models-table thead th,
         #models-table tbody td {
-            padding: 0.4rem 0.5rem;
+            padding: 0.42rem 0.55rem;
         }
     }
-
 }

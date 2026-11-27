@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#232059"/>
+      <stop offset="52%" stop-color="#131a33"/>
+      <stop offset="100%" stop-color="#0b1021"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="16" cy="10" r="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="beaconGlow" cx="50" cy="13" r="8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#fbbf24" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="c1" x1="0" y1="35" x2="0" y2="53" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="c2" x1="0" y1="25" x2="0" y2="53" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="c3" x1="0" y1="30" x2="0" y2="53" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fb923c"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+    <linearGradient id="c4" x1="0" y1="21" x2="0" y2="53" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle chassis -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#glow)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" fill="none" stroke="#818cf8" stroke-opacity="0.32" stroke-width="1.5"/>
+
+  <!-- Four vivid provider meter bars (OpenCode, Codex, Claude, Antigravity) -->
+  <rect x="10" y="35" width="8" height="18" rx="3" fill="url(#c1)"/>
+  <rect x="22" y="25" width="8" height="28" rx="3" fill="url(#c2)"/>
+  <rect x="34" y="30" width="8" height="23" rx="3" fill="url(#c3)"/>
+  <rect x="46" y="21" width="8" height="32" rx="3" fill="url(#c4)"/>
+
+  <!-- Live telemetry pulse trajectory + golden beacon (halo drawn beneath line) -->
+  <circle cx="50" cy="13" r="8" fill="url(#beaconGlow)"/>
+  <path d="M 14 27 L 26 17 L 38 22 L 50 13" fill="none" stroke="#eef2ff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="50" cy="13" r="3.8" fill="#fbbf24"/>
+  <circle cx="50" cy="13" r="1.6" fill="#fef3c7"/>
+</svg>

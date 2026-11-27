@@ -2,15 +2,23 @@
 import os
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from fastapi import FastAPI, Query
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
 
-from db import latest_usage, history, latest_quota, metrics
+from db import (
+    latest_usage,
+    history,
+    history_by_source,
+    downsample_history,
+    window_summary,
+    warm_caches,
+    latest_quota,
+    metrics,
+)
 from db import connect as _db_connect, init_schema
-from util import parse_iso_seconds
 from source_registry import get_all_names, is_valid_source
 
 
@@ -19,26 +27,6 @@ def error_response(code: str, message: str, status: int = 400):
         status_code=status,
         content={"error": {"code": code, "message": message}},
     )
-
-
-def _agy_quota_to_api(raw: dict) -> dict:
-    result = {}
-    plan = raw.get('plan', 'Gemini Code Assist')
-    result['_plan'] = plan
-    for group_key, limits in raw.items():
-        if group_key == 'plan' or not isinstance(limits, dict):
-            continue
-        result[group_key] = {}
-        for limit_key, info in limits.items():
-            if not isinstance(info, dict):
-                continue
-            result[group_key][limit_key] = {
-                'used': info.get('used', 0.0),
-                'total': info.get('total', 100.0),
-                'remaining_pct': info.get('remaining_pct', 0.0),
-                'refreshes_in_seconds': info.get('refreshes_in', info.get('refreshes_in_seconds', 0)),
-            }
-    return result
 
 
 _quota_cache: dict = {}
@@ -155,11 +143,22 @@ def _error_category(raw) -> str | None:
     return None
 
 
+@contextmanager
+def _db(db_path: str):
+    conn = _db_connect(db_path)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
 def _persist_forced_quota(db_path: str, cfg, source: str, normalized: dict) -> None:
     """Store a manually forced reading so it survives the next page load.
 
-    Best-effort: a write failure here must not turn a successful live read
-    into an API error, since the caller already has the data in hand.
+    Persists normalized quota buckets (remaining_pct, refreshes_in_seconds,
+    reset_at, _plan). Best-effort: a write failure here must not turn a
+    successful live read into an API error, since the caller already has the
+    data in hand.
     """
     try:
         from db import record_quota
@@ -167,11 +166,8 @@ def _persist_forced_quota(db_path: str, cfg, source: str, normalized: dict) -> N
         # cycle's row instead of littering quota_snapshots with off-grid ones.
         interval = max(1, cfg.poll_interval)
         cycle_ts = (int(time.time()) // interval) * interval
-        conn = _db_connect(db_path)
-        try:
+        with _db(db_path) as conn:
             record_quota(conn, source, cycle_ts, normalized)
-        finally:
-            conn.close()
     except Exception:
         pass
 
@@ -245,6 +241,41 @@ def _resolve_start_ts(conn, range_str: str, source: str = None) -> int | None:
     return (max_ts - duration) if max_ts else None
 
 
+def _apply_forced_quota(db_path: str, cfg, result: dict, entries: dict,
+                        empty_on_missing: bool = False) -> None:
+    """Collect forced live quotas for `entries`, persist successes, and update `result`."""
+    if not entries:
+        return
+    if len(entries) == 1:
+        src, entry = next(iter(entries.items()))
+        collected = {
+            src: _get_cached_quota(src, entry.quota_collector, True, cfg.force_min_interval)
+        }
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=len(entries)) as executor:
+            futures = {
+                src: executor.submit(
+                    _get_cached_quota, src, entry.quota_collector, True, cfg.force_min_interval
+                )
+                for src, entry in entries.items()
+            }
+            collected = {src: fut.result() for src, fut in futures.items()}
+
+    for src, (raw, live) in collected.items():
+        entry = entries[src]
+        norm = entry.quota_normalizer(raw) if (entry and entry.quota_normalizer and raw) else None
+        # A failed refresh must never replace good persisted data with an empty
+        # object; the stored snapshot stands, marked stale, rather than blanking.
+        if norm and live:
+            _persist_forced_quota(db_path, cfg, src, norm)
+            result[src] = _annotate(norm, True)
+        elif src in result:
+            _annotate(result[src], False, _error_category(raw))
+        elif empty_on_missing:
+            result[src] = _annotate({}, False, _error_category(raw))
+
+
 def create_app(cfg=None, poller=None) -> FastAPI:
     """Build the API.
 
@@ -268,6 +299,7 @@ def create_app(cfg=None, poller=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if poller is not None:
+            warm_caches(db_path)
             poller.start()
         try:
             yield
@@ -277,22 +309,35 @@ def create_app(cfg=None, poller=None) -> FastAPI:
 
     app = FastAPI(title="Model Usage Dashboard API", docs_url=None, redoc_url=None,
                   lifespan=lifespan)
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
-    conn = _db_connect(db_path)
-    try:
+    with _db(db_path) as conn:
         init_schema(conn)
-    finally:
-        conn.close()
 
     @app.middleware("http")
     async def add_csp_header(request, call_next):
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            return error_response("method_not_allowed", "Method not allowed", 405)
         response = await call_next(request)
+        # TODO(security): Local-only bind (127.0.0.1) omits auth/CSRF; style-src
+        # permits 'unsafe-inline' for dynamic source theme CSS & progress-bar widths.
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; style-src 'self' 'unsafe-inline'"
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+            "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
         )
-        if request.url.path.startswith("/static"):
-            response.headers["Cache-Control"] = "public, max-age=3600, must-revalidate"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        path = request.url.path
+        if path.startswith("/static"):
+            if path.startswith("/static/js/") or path in ("/static/index.html", "/static/index.css"):
+                response.headers["Cache-Control"] = "no-cache"
+            else:
+                response.headers["Cache-Control"] = "public, max-age=3600, must-revalidate"
+        elif path.startswith("/api") or path in ("/metrics", "/ready"):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     async def not_found(request, exc):
@@ -325,8 +370,7 @@ def create_app(cfg=None, poller=None) -> FastAPI:
         or stored. Keyed under `_meta` so it can never collide with a source
         name (sources are the only other top-level keys).
         """
-        from config import load_config
-        interval = load_config().poll_interval
+        interval = cfg.poll_interval
         cycles = [row.get('cycle_ts') for row in result.values()
                   if isinstance(row, dict) and row.get('cycle_ts')]
         latest = max(cycles) if cycles else None
@@ -336,122 +380,102 @@ def create_app(cfg=None, poller=None) -> FastAPI:
             "next_cycle_ts": (latest + interval) if latest else None,
         }
 
+    def _unknown_source(source: str):
+        return error_response("source_unknown", f"Unknown source: {source}", 404)
+
+    def _usage_latest(source: str | None, deltas: bool):
+        with _db(db_path) as conn:
+            result = latest_usage(conn, source=source, include_model_deltas=deltas)
+        result['_meta'] = _cadence_meta(result)
+        return result
+
+    def _usage_summary(source: str | None, range_str: str):
+        duration = None if range_str == 'all' else _RANGE_SECONDS.get(range_str, 86400)
+        with _db(db_path) as conn:
+            return window_summary(conn, source=source, range_seconds=duration)
+
     @app.get("/api/usage/latest")
     def api_usage_latest(deltas: bool = Query(False)):
-        conn = _db_connect(db_path)
-        try:
-            result = latest_usage(conn, include_model_deltas=deltas)
-        finally:
-            conn.close()
-        result['_meta'] = _cadence_meta(result)
-        return result
+        return _usage_latest(None, deltas)
 
     @app.get("/api/usage/{source}/latest")
-    def api_usage_source_latest(source: str):
-        if not is_valid_source(source):
-            return error_response("source_unknown", f"Unknown source: {source}", 404)
+    def api_usage_source_latest(source: str, deltas: bool = Query(False)):
+        return _usage_latest(source, deltas) if is_valid_source(source) else _unknown_source(source)
 
-        conn = _db_connect(db_path)
-        try:
-            result = latest_usage(conn, source=source)
-        finally:
-            conn.close()
-        result['_meta'] = _cadence_meta(result)
-        return result
+    @app.get("/api/usage/summary")
+    def api_usage_summary(range: str = Query('1d')):
+        return _usage_summary(None, range)
+
+    @app.get("/api/usage/{source}/summary")
+    def api_usage_source_summary(source: str, range: str = Query('1d')):
+        return _usage_summary(source, range) if is_valid_source(source) else _unknown_source(source)
 
     @app.get("/api/usage/{source}/history")
-    def api_usage_source_history(source: str, range: str = Query('all'), with_models: bool = Query(None)):
+    def api_usage_source_history(
+        source: str,
+        range: str = Query('all'),
+        with_models: bool = Query(False),
+        max_points: int = Query(0, ge=0, le=50000),
+    ):
         if not is_valid_source(source):
-            return error_response("source_unknown", f"Unknown source: {source}", 404)
-        if with_models is None:
-            with_models = (range != 'all')
-
-        conn = _db_connect(db_path)
-        try:
+            return _unknown_source(source)
+        with _db(db_path) as conn:
             start_ts = _resolve_start_ts(conn, range, source=source)
-            return history(conn, source=source, with_models=with_models, start_ts=start_ts)
-        finally:
-            conn.close()
+            return history(
+                conn, source=source, with_models=with_models,
+                start_ts=start_ts, max_points=max_points,
+            )
 
     @app.get("/api/usage/history")
-    def api_history(range: str = Query('all'), with_models: bool = Query(None)):
-        if with_models is None:
-            with_models = (range != 'all')
-
-        conn = _db_connect(db_path)
-        try:
+    def api_history(
+        range: str = Query('all'),
+        with_models: bool = Query(False),
+        by_source: bool = Query(False),
+        max_points: int = Query(0, ge=0, le=50000),
+    ):
+        with _db(db_path) as conn:
             start_ts = _resolve_start_ts(conn, range, source=None)
-            return history(conn, source=None, with_models=with_models, start_ts=start_ts)
-        finally:
-            conn.close()
+            if by_source:
+                return history_by_source(
+                    conn,
+                    with_models=with_models,
+                    start_ts=start_ts,
+                    max_points=max_points,
+                    poll_interval=cfg.poll_interval,
+                )
+            rows = history(conn, source=None, with_models=with_models, start_ts=start_ts)
+            if max_points > 0:
+                rows = downsample_history(rows, max_points=max_points, floor_ts=start_ts)
+            return rows
 
-    @app.get("/api/quota/latest")
-    def api_quota_latest(force: bool = False):
-        conn = _db_connect(db_path)
-        try:
-            result = latest_quota(conn)
-        finally:
-            conn.close()
-
+    def _quota_response(source: str | None, force: bool, empty_on_missing: bool):
+        with _db(db_path) as conn:
+            result = latest_quota(conn, source=source) or {}
         if force:
-            from source_registry import get_all_sources
-            from concurrent.futures import ThreadPoolExecutor
-            sources = get_all_sources()
-            with ThreadPoolExecutor(max_workers=len(sources)) as executor:
-                futures = {
-                    src: executor.submit(_get_cached_quota, src, entry.quota_collector,
-                                         True, cfg.force_min_interval)
-                    for src, entry in sources.items() if entry.quota_collector
+            from source_registry import get_all_sources, get_source
+            if source is None:
+                entries = {
+                    src: entry for src, entry in get_all_sources().items()
+                    if entry.quota_collector
                 }
-                for src, fut in futures.items():
-                    raw, live = fut.result()
-                    entry = sources[src]
-                    norm = entry.quota_normalizer(raw) if (entry and entry.quota_normalizer and raw) else None
-                    # A failed refresh must never replace good persisted data
-                    # with an empty object; the stored snapshot stands, marked
-                    # stale, so the card degrades instead of blanking.
-                    if norm and live:
-                        result[src] = norm
-                        _annotate(result[src], True)
-                    elif src in result:
-                        _annotate(result[src], False, _error_category(raw))
-        for src, data in result.items():
+            else:
+                entry = get_source(source)
+                entries = {source: entry} if (entry and entry.quota_collector) else {}
+            _apply_forced_quota(db_path, cfg, result, entries, empty_on_missing=empty_on_missing)
+        for data in result.values():
             if isinstance(data, dict) and '_status' not in data:
                 _annotate(data, False)
         return result
 
+    @app.get("/api/quota/latest")
+    def api_quota_latest(force: bool = False):
+        return _quota_response(None, force, empty_on_missing=False)
+
     @app.get("/api/quota/{source}/latest")
     def api_quota_source_latest(source: str, force: bool = False):
         if not is_valid_source(source):
-            return error_response("source_unknown", f"Unknown source: {source}", 404)
-
-        conn = _db_connect(db_path)
-        try:
-            db_result = latest_quota(conn, source=source)
-        finally:
-            conn.close()
-
-        if force:
-            from source_registry import get_source
-            entry = get_source(source)
-            if entry and entry.quota_collector:
-                raw, live = _get_cached_quota(source, entry.quota_collector, True,
-                                              cfg.force_min_interval)
-                norm = entry.quota_normalizer(raw) if (entry.quota_normalizer and raw) else None
-                if norm and live:
-                    # Persist through the same validation path the poller uses,
-                    # so the next ordinary page load does not visibly revert to
-                    # the older snapshot.
-                    _persist_forced_quota(db_path, cfg, source, norm)
-                    return {source: _annotate(norm, True)}
-                # Refresh failed: hand back the last good snapshot, labelled.
-                if db_result.get(source):
-                    return {source: _annotate(db_result[source], False, _error_category(raw))}
-                return {source: _annotate({}, False, _error_category(raw))}
-
-        if db_result.get(source):
-            _annotate(db_result[source], False)
-        return db_result or {}
+            return _unknown_source(source)
+        return _quota_response(source, force, empty_on_missing=True)
 
     @app.get("/health")
     def health():
@@ -459,33 +483,31 @@ def create_app(cfg=None, poller=None) -> FastAPI:
 
     @app.get("/ready")
     def ready():
-        conn = _db_connect(db_path)
-        try:
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) as cnt FROM collection_status WHERE ok=1")
-            row = cursor.fetchone()
+        with _db(db_path) as conn:
+            row = conn.execute("SELECT COUNT(*) as cnt FROM collection_status WHERE ok=1").fetchone()
             if row and row[0] > 0:
                 return {"status": "ready"}
             return JSONResponse(status_code=503, content={"status": "not_ready"})
-        finally:
-            conn.close()
 
     @app.get("/metrics")
     def get_metrics():
         from integrity import check_integrity
-        from config import load_config
-        conn = _db_connect(db_path)
-        try:
+        with _db(db_path) as conn:
             result = metrics(conn)
-            cfg = load_config()
             since_cycle = int(time.time()) - 2 * 86400
             result['integrity'] = check_integrity(conn, cfg.poll_interval, since_cycle=since_cycle)
             return result
-        finally:
-            conn.close()
 
     frontend_dir = os.path.join(os.path.dirname(__file__), '..', 'frontend')
     app.mount("/static", StaticFiles(directory=frontend_dir), name="static")
+
+    @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+    def favicon():
+        return FileResponse(
+            os.path.join(frontend_dir, 'favicon.ico'),
+            media_type='image/x-icon',
+            headers={'Cache-Control': 'public, max-age=86400'},
+        )
 
     @app.get("/")
     def read_root():

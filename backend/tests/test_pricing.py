@@ -25,6 +25,14 @@ class TestEstimateClaudeCost(unittest.TestCase):
     def test_zero_tokens_is_zero(self):
         self.assertEqual(estimate_claude_cost('claude-sonnet-5', 0, 0), 0.0)
 
+    def test_claude_5_and_dated_snapshot_models_priced(self):
+        self.assertAlmostEqual(estimate_claude_cost('claude-opus-5-5', 1_000_000, 1_000_000), 30.0)
+        self.assertAlmostEqual(estimate_claude_cost('claude-sonnet-5-5', 1_000_000, 1_000_000), 18.0)
+        self.assertAlmostEqual(estimate_claude_cost('claude-fable-5-2', 1_000_000, 1_000_000), 60.0)
+        self.assertAlmostEqual(estimate_claude_cost('claude-haiku-5-5', 1_000_000, 1_000_000), 6.0)
+        self.assertAlmostEqual(estimate_claude_cost('claude-haiku-4-5-20251001', 1_000_000, 1_000_000), 6.0)
+        self.assertAlmostEqual(estimate_claude_cost('claude-opus-4-6-thinking', 1_000_000, 1_000_000), 30.0)
+
 
 if __name__ == '__main__':
     unittest.main()
